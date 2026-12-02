@@ -70,8 +70,27 @@ function fetchAudio(url) {
   }
   return fetchAudioOnce(url);
 }
+// Packed recordings (v2.27.2). A host that limits the NUMBER of files cannot carry 536 small recordings, so tools/build-packs.py can glue
+// them into a few pack files and write js/packindex.js (SAMPLE_PACK_INDEX: path -> [pack, offset, length]). The normal build has no index
+// (null) and every recording is its own file. A pack is fetched once and each recording is cut out of it (the original bytes).
+const _packLoading = {};
+function packedEntry(url) {
+  const idx = typeof SAMPLE_PACK_INDEX !== "undefined" ? SAMPLE_PACK_INDEX : null;
+  return idx && idx.files && idx.files[url] ? { file: idx.packs[idx.files[url][0]], offset: idx.files[url][1], length: idx.files[url][2] } : null;
+}
+function fetchPacked(url) {
+  const hit = packedEntry(url);
+  if (!hit) return null;
+  if (!_packLoading[hit.file]) {
+    _packLoading[hit.file] = fetch(hit.file).then(res => { if (!res.ok) throw new Error("HTTP " + res.status); return res.arrayBuffer(); })
+      .catch(err => { delete _packLoading[hit.file]; throw err; });                 // a failed pack is fetched again by the next try
+  }
+  return _packLoading[hit.file].then(buf => buf.slice(hit.offset, hit.offset + hit.length));      // a copy: decoding takes the bytes it is given
+}
 function fetchAudioOnce(url) {
   if (typeof location === "undefined" || location.protocol !== "file:") {
+    const packed = fetchPacked(url);
+    if (packed) return packed;
     return fetch(url).then(res => { if (!res.ok) throw new Error("HTTP " + res.status); return res.arrayBuffer(); });
   }
   return new Promise((resolve, reject) => {
@@ -113,16 +132,38 @@ function withTimeout(promise, ms, what) {
     promise.then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
   });
 }
-function loadAudioBuffer(url) {
+// A file that could not be loaded used to stay failed until the page was reloaded, so one slow moment on a phone left a sound silent for good.
+// Now a try that fails for a reason that can pass (a timeout, a dropped connection, a busy server) is made again twice, and what still failed is
+// forgotten before the next beat asks for it (see forgetFailedAudio). A file that is simply not there (HTTP 400 to 404) is not tried again.
+// (An object, so the tests can shorten the waits.)
+const AUDIO_TUNING = { retryMs: [700, 2500], forgetAfterMs: 5000, packTimeoutMs: 40000, fileTimeoutMs: 12000 };
+const isPermanentAudioError = err => /HTTP 4(0\d|10)\b/.test(err && err.message ? err.message : "") && !/HTTP 408/.test(err.message);
+function loadAudioBuffer(url, tries) {
+  tries = tries || 0;
   return new Promise((resolve, reject) => {
     const run = () => {
       _audioRunning++;
-      withTimeout(fetchAudio(url), 12000, url).then(bytes => withTimeout(decodeBytes(bytes), 20000, "decode " + url))
-        .then(resolve, reject)
+      const limit = packedEntry(url) ? AUDIO_TUNING.packTimeoutMs : AUDIO_TUNING.fileTimeoutMs;       // a pack is one big file that many recordings wait for
+      withTimeout(fetchAudio(url), limit, url).then(bytes => withTimeout(decodeBytes(bytes), 20000, "decode " + url))
+        .then(resolve, err => {
+          if (tries < AUDIO_TUNING.retryMs.length && !isPermanentAudioError(err)) setTimeout(() => loadAudioBuffer(url, tries + 1).then(resolve, reject), AUDIO_TUNING.retryMs[tries]);
+          else reject(err);
+        })
         .then(() => { _audioRunning--; const next = _audioWaiting.pop(); if (next) setTimeout(next, 0); });   // newest first: the beat on screen loads before ones you moved on from
     };
     if (_audioRunning < AUDIO_LIMIT) run(); else _audioWaiting.push(run);
   });
+}
+// What failed, and when: { key: { at, permanent } }. forgetFailedAudio(failedMap, key) clears a failure that can pass so the next beat tries again.
+const AUDIO_FAIL_INFO = {};
+function noteAudioFailure(failed, key, err) {
+  failed[key] = true;
+  AUDIO_FAIL_INFO[key] = { at: Date.now(), permanent: isPermanentAudioError(err) };
+}
+function forgetFailedAudio(failed, key) {
+  const info = AUDIO_FAIL_INFO[key];
+  if (!failed[key] || !info || info.permanent || Date.now() - info.at < AUDIO_TUNING.forgetAfterMs) return;
+  delete failed[key]; delete AUDIO_FAIL_INFO[key];
 }
 
 // Download and decode one sample (once)
@@ -134,7 +175,7 @@ function loadSample(genre, type, n) {
     SAMPLE_LOADING[key] = loadAudioBuffer(sampleUrl(genre, type, n))
       .then(buffer => { SAMPLE_BANK[key] = buffer; return buffer; })
       .catch(err => {
-        SAMPLE_FAILED[key] = true;
+        noteAudioFailure(SAMPLE_FAILED, key, err);
         console.warn("Could not load sample " + key + ":", err && err.message ? err.message : err);
         return null;
       })
@@ -170,6 +211,7 @@ function samplesReady(drums) {
 // Wait until the samples of a pick are loaded. Always resolves (a missing file only leaves that drum silent).
 function ensureSamples(drums) {
   if (!drums) return Promise.resolve();
+  drumVoices(drums).forEach(([voice, type]) => forgetFailedAudio(SAMPLE_FAILED, sampleKey(drums.genre, type, drums[voice])));     // a failure that can pass is tried again
   return Promise.all(drumVoices(drums).map(([voice, type]) => loadSample(drums.genre, type, drums[voice]))).then(() => undefined);
 }
 

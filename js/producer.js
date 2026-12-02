@@ -105,7 +105,7 @@ const PRODUCER_KB = {
     { afrobeats: 1, amapiano: .5, afrohouse: 1, rnb: .6, trap: .5 },
     { chill: 1, dreamy: 1, uplifting: .8, romantic: .7, party: .6, dark: .4, soulful: .5, hard: .1 },
     { why: "kalimba plucks are the African thumb-piano sparkle" }),
-  "mbira":    _I("mallet", { pluck: .9, lead: .5, log: .6 },
+  "mbira":    _I("mallet", { pluck: .9, lead: .5, log: .12 },
     { afrobeats: .8, amapiano: .6, afrohouse: 1, rnb: .3, trap: .3 },
     { dreamy: 1, chill: .8, party: .7, uplifting: .8, soulful: .6, romantic: .4, dark: .4, hard: .1 },
     { why: "mbira is a rooted, trance-like pluck" }),
@@ -205,12 +205,18 @@ const NO_GUITAR_KEYS = { "chords:guitar-electric": 0.05, "chords:guitar-acoustic
 const GENRE_PREFS = {
   // Afrobeats: guitar and keys, a pluck from the wood percussion family, a sax or flute line; the bass is a played bass
   afrobeats: { "bass:bass-electric": 1.25, "bass:808-deep": .6, "bass:808-boom": .6, "bass:808-punch": .6, "chords:guitar-nylon": 1.4, "chords:guitar-electric": 1.3, "chords:epiano": 1.2,
-    "pad:violin": .5, "pad:cello": .6, "pad:organ": .7, "pluck:kalimba": 1.2, "pluck:marimba": 1.3, "pluck:balafon": 1.5, "lead:saxophone": 1.3 },
+    // v2.27.1: the pad is a soft bed (harmonium, organ), not a solo violin or horn; a trumpet is for highlife and afro-rave; a clean guitar can carry the lead
+    "pad:violin": .35, "pad:cello": .5, "pad:french-horn": .25, "pad:organ": 1.4, "pad:harmonium": 2.4, "pluck:kalimba": 1.2, "pluck:marimba": 1.3, "pluck:balafon": 1.5,
+    "lead:saxophone": 1.3, "lead:trumpet": .5, "lead:violin": .3, "lead:guitar-electric": 1.5, "lead:guitar-nylon": 1.4 },
   // Amapiano: piano chords and a deep sub under the log drum; the bass is the log drum and a quiet sub, not a played bass
-  amapiano: { "chords:piano": 1.6, "chords:epiano": 1.2, "bass:808-deep": 2.2, "bass:upright-bass": .8, "bass:bass-electric": .6, "pad:violin": .85,
-    "pluck:marimba": 1.2, "pluck:vibraphone": 1.2, "lead:saxophone": 1.2 },
+  amapiano: { "chords:piano": 1.6, "chords:epiano": 1.2, "bass:808-deep": 4, "bass:upright-bass": .5, "bass:bass-electric": .4,
+    // v2.27.1: the pad is an airy bed under the piano (harmonium, organ); a solo violin is for private-school only (see the style below)
+    "pad:violin": .45, "pad:cello": .5, "pad:french-horn": .3, "pad:harmonium": 3, "pad:organ": 1.6,
+    "pluck:marimba": 1.2, "pluck:vibraphone": 1.2, "lead:saxophone": 1.2, "lead:trumpet": .5, "lead:violin": .3 },
   // Afro house: organ and keys, a warm bed of pads, a rolling sub; fewer flute lines
-  afrohouse: { "bass:808-deep": 2, "bass:bass-electric": .5, "chords:organ": 1.8, "chords:piano": 1.2, "chords:epiano": 1.3, "pad:harmonium": 1.5, "pad:violin": .7,
+  afrohouse: { "bass:808-deep": 6, "bass:bass-electric": .45, "bass:upright-bass": .4, "chords:organ": 1.8, "chords:piano": 1.2, "chords:epiano": 1.3,
+    // v2.27.1: a rolling sub under the groove, and a warm reed or organ bed instead of solo strings
+    "pad:harmonium": 3, "pad:organ": 1.5, "pad:violin": .4, "pad:cello": .5, "pad:french-horn": .4,
     "lead:flute": .6, "lead:saxophone": 1.2, "pluck:kalimba": 1.3, "pluck:mbira": 1.4, "pluck:marimba": 1.2 },
   // R&B: Rhodes and piano, a played (walking) bass rather than an 808, warm pads, guitar and sax lines
   rnb: { "bass:bass-electric": 1.4, "bass:upright-bass": 1.3, "bass:808-deep": .45, "bass:808-boom": .3, "bass:808-punch": .15,
@@ -224,16 +230,37 @@ const GENRE_PREFS = {
     "pluck:guitar-nylon": .4, "pluck:vibraphone": .5, "pluck:kalimba": .6, "pluck:piano": .4, "lead:piano": .5, "lead:vibraphone": .4 }
 };
 const SIGNATURE = { afrolust: { pluck: "guitar-nylon" } };
+// v2.27.1: in these genres the pad is a soft bed under the piano or Rhodes (a harmonium or an organ), so the "no two keyboards" rule does not apply to it.
+// Before, the keys took the keyboard family and the pad could only be a solo violin, cello or horn.
+const PAD_BED_GENRES = new Set(["afrobeats", "amapiano", "afrohouse"]);
 const STYLE_PREFS = {
   // Trap is cold and spare: bells, harp, flute, dark strings. Warm soulful keys are what make a trap beat sound like hip-hop.
-  trapsoul:    { "bass:808-deep": 2.6, "bass:808-boom": 2.5, "bass:808-punch": 3 },
+  trapsoul:    { "bass:808-deep": 2.6, "bass:808-boom": 2.5, "bass:808-punch": 3,
+    // v2.27.1: dark and spare, so a sax is not the lead of every trap-soul beat: bells, a flute or a clean guitar carry it
+    "lead:saxophone": .3, "lead:glockenspiel": 2, "lead:flute": 1.8, "lead:guitar-electric": 1.4 },
+  altrnb:      { "lead:saxophone": .6, "lead:vibraphone": 1.5, "lead:glockenspiel": 1.8, "lead:guitar-electric": 1.3 },
+  // Afrobeats styles (v2.27.1): live-band styles keep the played bass, the club and street styles sit on a sub
+  afroswing:   { "bass:808-deep": 2.2, "bass:808-boom": 2.2, "bass:808-punch": 2, "bass:bass-electric": .55, "lead:trumpet": .6 },
+  streetpop:   { "bass:808-deep": 2.2, "bass:808-boom": 2, "bass:808-punch": 1.8, "bass:bass-electric": .6, "pluck:marimba": 1.3, "pluck:balafon": 1.3 },
+  afrofusion:  { "bass:808-deep": 1.7, "bass:808-boom": 1.3, "bass:bass-electric": .75 },
+  highlife:    { "lead:trumpet": 4, "lead:trombone": 3, "lead:saxophone": 1.2, "chords:guitar-acoustic": 1.8, "chords:guitar-electric": 1.2, "bass:bass-electric": 1.2, "pad:harmonium": 1.3 },
+  // Amapiano (v2.27.1): classic and sgija sit on a deep sub (the log drum on top); private-school keeps a played bass and strings
+  classic:     { "bass:808-deep": 1.3 },
+  sgija:       { "bass:808-deep": 1.5, "bass:808-boom": 3, "bass:upright-bass": .6, "pad:cello": .4, "pad:violin": .3, "pad:harmonium": 1.4, "pad:organ": 1.2 },
+  privateschool: { "bass:808-deep": .45, "bass:upright-bass": 1.7, "bass:bass-electric": 1.6, "pad:violin": 2.4, "pad:cello": 2, "pad:harmonium": .6, "pad:organ": .6, "lead:saxophone": 1.3 },
+  // Afro house (v2.27.1): deep house is a sub and a warm bed; gqom is dark and raw: a heavy 808, short bright stabs, no flute, sax or strings
+  deephouse:   { "bass:808-deep": 1.2 },
+  gqom:        { "bass:808-boom": 22, "bass:808-punch": 26, "bass:808-deep": .6, "bass:bass-electric": .3, "bass:upright-bass": .1,
+    "pad:cello": .4, "pad:violin": .25, "pad:french-horn": .5, "pad:harmonium": 1.6,
+    "lead:flute": .05, "lead:saxophone": .05, "lead:clarinet": .05, "lead:violin": .05, "lead:cello": .05, "lead:trumpet": .6, "lead:french-horn": 2.2, "lead:guitar-electric": .15, "lead:guitar-nylon": .15,
+    "lead:mbira": 2.5, "lead:marimba": 2.2, "lead:glockenspiel": 3, "lead:kalimba": 1.8 },   // a short dark brass or bell stab, not a guitar riff or a flute
   hardtrap:    { "chords:piano": 0.6, "pluck:glockenspiel": 1.6, "pluck:harp": 1.3, "pad:cello": 1.3, "pad:french-horn": 1.4, "lead:flute": 1.3, "lead:glockenspiel": 1.3, "bass:808-boom": 1.3 },
   drill:       { "chords:piano": 0.6, "pluck:glockenspiel": 1.5, "pluck:harp": 1.5, "pad:violin": 1.4, "pad:cello": 1.3, "bass:808-punch": 1.3 },
   melodictrap: { "pluck:guitar-nylon": 1.5, "lead:flute": 1.7, "pluck:glockenspiel": 1.2, "chords:piano": 0.8, "bass:808-deep": 1.2 },
   velvet:   Object.assign({ "pluck:guitar-nylon": 6, "chords:epiano": 1.6, "pad:cello": 1.3, "bass:808-deep": 1.4, "lead:vibraphone": 1.2 }, NO_GUITAR_KEYS),
   afrorb:   { "pluck:guitar-electric": 3, "pluck:guitar-nylon": 2.2, "pluck:vibraphone": .3, "pluck:kalimba": .3, "pluck:marimba": .3, "pluck:balafon": .2, "chords:epiano": 1.6, "chords:piano": 1.2, "pad:cello": 1.2, "pad:violin": .8, "bass:bass-electric": 1.8, "bass:808-deep": 1.1, "lead:saxophone": .5, "lead:flute": .4 },
   // Afro-rave (Ozeba, Kelebu): a brass lead carries the chant, a hard bass underneath, a bright pluck
-  afrorave: { "lead:trumpet": 3, "lead:trombone": 2.5, "lead:saxophone": 2, "lead:french-horn": .6, "lead:flute": .4, "bass:808-punch": 1.6, "bass:808-boom": 1.3, "bass:bass-electric": .5, "bass:upright-bass": .1, "pad:cello": .5, "chords:organ": 1.3, "chords:guitar-electric": 1.2 },
+  afrorave: { "lead:trumpet": 3, "lead:trombone": 2.5, "lead:saxophone": 2, "lead:french-horn": .6, "lead:flute": .4, "bass:808-punch": 2.6, "bass:808-boom": 2, "bass:bass-electric": .35, "bass:upright-bass": .1, "pad:cello": .5, "chords:organ": 1.3, "chords:guitar-electric": 1.2 },
   rap:      Object.assign({ "pluck:guitar-nylon": 6, "chords:epiano": 1.2, "pad:cello": 1.5, "bass:808-deep": 2.2, "bass:808-boom": 1.6, "bass:bass-electric": .25, "lead:flute": .4 }, NO_GUITAR_KEYS),
   tide:     Object.assign({ "pluck:guitar-nylon": 6, "chords:epiano": 1.3, "pad:harmonium": 1.6, "pad:cello": 1.2, "bass:808-deep": 1.6, "lead:flute": 1.3 }, NO_GUITAR_KEYS),
   moonlit:  Object.assign({ "pluck:guitar-nylon": 6, "chords:vibraphone": 1.3, "chords:epiano": 1.2, "bass:bass-electric": 1.8, "bass:upright-bass": 1.3, "lead:vibraphone": 1.5, "log:marimba": 1.3 }, NO_GUITAR_KEYS),
@@ -300,7 +327,9 @@ function producerPick(ctx) {
     const candidates = strict => Object.keys(PRODUCER_KB)
       .filter(id => !used.has(id) && instrumentInfo(id))
       .filter(id => PRODUCER_KB[id].roles[role] > 0)
-      .filter(id => !strict || role === "bass" || role === "log" || !families.has(PRODUCER_KB[id].family))
+      .filter(id => typeof soundFits !== "function" || soundFits(ctx.genre, ctx.style, role, id))      // v2.28.0: only what this genre and style use (soundfit.js)
+      .filter(id => !strict || role === "bass" || role === "log" || !families.has(PRODUCER_KB[id].family)
+        || (role === "pad" && PRODUCER_KB[id].family === "keys" && PAD_BED_GENRES.has(ctx.genre)))
       .map(id => {
         let score = producerScore(id, role, ctx) * (typeof TASTE !== "undefined" ? TASTE.factor(id, role) : 1);       // your taste nudges it (at most 50%)
         const fam = PRODUCER_KB[id].family;

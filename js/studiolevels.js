@@ -87,14 +87,17 @@
         const haveRef = a.leadDb != null && a.leadDb > -100 && a.laneDb > -100 && a.laneActiveSec >= MIN_ACTIVE_SEC;
         if (!haveRef) return { db: 0, lin: 1, key: mode, label: "As recorded (nothing to compare with)", noReference: true };
 
-        const rel = mode === "auto" ? (AUTO_REL_DB[a.type] != null ? AUTO_REL_DB[a.type] : -3.5) : REL_DB[mode];
+        // v2.26.0: Autopilot can decide a lane's place itself from the beat and the voice (a harmony: how busy the beat is, how close to the
+        // lead's range it sings, how many harmony parts there are...). "Auto" then uses that number instead of the fixed one for the lane's kind.
+        const producer = mode === "auto" && a.autoRelDb != null && isFinite(a.autoRelDb);
+        const rel = mode === "auto" ? (producer ? a.autoRelDb : AUTO_REL_DB[a.type] != null ? AUTO_REL_DB[a.type] : -3.5) : REL_DB[mode];
         let db = (a.leadDb + rel) - a.laneDb, clamped = false;
         if (db > MAX_BOOST_DB) { db = MAX_BOOST_DB; clamped = true; }
         if (db < MAX_CUT_DB) { db = MAX_CUT_DB; clamped = true; }
         const where = rel === 0 ? "level with the lead" : (Math.abs(rel) + " dB " + (rel < 0 ? "under" : "over") + " the lead");
         return {
-            db: db, lin: Math.pow(10, db / 20), key: mode, clamped: clamped, relDb: rel,
-            label: MIX_LEVELS[mode].label + ": " + where + " (" + signed(db) + " dB)" + (clamped ? " — limited, the take is very different in level" : "")
+            db: db, lin: Math.pow(10, db / 20), key: mode, clamped: clamped, relDb: rel, producer: producer,
+            label: MIX_LEVELS[mode].label + ": " + where + (producer ? " (chosen by Autopilot for this beat and voice)" : "") + " (" + signed(db) + " dB)" + (clamped ? " — limited, the take is very different in level" : "")
         };
     }
 

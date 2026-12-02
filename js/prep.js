@@ -67,16 +67,29 @@ function createDenoiseEngine() {
             P[f] = p;
         }
 
+        // Digital silence (exact zeros, below -100 dBFS) is not room noise. A track exported from a timeline (BandLab, a DAW) has it between the
+        // phrases, and counting it made the "noise floor" read -240 dBFS and the take "211 dB under the singing", so the cleaner called
+        // it already clean. Those frames are left out. If a tenth or more of the file is digital silence, the pauses were cut to nothing before
+        // this file was made: there is no room noise left to measure, and the quietest sounding frames are soft singing, not noise to learn.
+        const SILENT = 1e-5;
+        const live = [];
+        for (let f = 0; f < frames; f++) if (rms[f] >= SILENT) live.push(f);
+        if (live.length < 20) return { skipped: "too little sound to measure the noise" };
+        if (frames - live.length >= frames * 0.10) return { skipped: "the pauses in this file are digital silence (it was exported from a timeline), so there is no room noise in it to measure or remove", noiseDb: null, digitalSilence: true };
+
         // the noise is whatever the quietest 10% of the recording looks like
-        const order = Array.from(rms.keys()).sort((a, b) => rms[a] - rms[b]);
-        const take = Math.max(10, Math.floor(frames * 0.10));
+        const order = live.sort((a, b) => rms[a] - rms[b]);
+        const take = Math.max(10, Math.floor(live.length * 0.10));
         const noiseFrames = order.slice(0, take);
         const noiseRms = noiseFrames.reduce((s, f) => s + rms[f], 0) / take;
-        const loudRms = rms[order[Math.floor(frames * 0.9)]];
+        const loudRms = rms[order[Math.floor(live.length * 0.9)]];
 
-        const noiseDb = toDb(noiseRms);
-        if (noiseDb < o.cleanBelowDb) return { skipped: `already clean (noise floor ${noiseDb.toFixed(0)} dBFS)`, noiseDb };
-        if (toDb(loudRms) - noiseDb < 10) return { skipped: "no clear gap between the noise and the singing", noiseDb };
+        const noiseDb = toDb(noiseRms), gapDb = toDb(loudRms) - noiseDb;
+        // "Already clean" has to mean quiet AND far under the singing. A phone take recorded low can have a floor of -64 dBFS and still sit
+        // only 30 dB under the voice; the compressors and the level match later lift the voice and the hiss together (and the compressors lift
+        // the hiss more), so what counts is the gap, not the floor on its own. (o.cleanGapDb 0 = judge by the floor only, as before.)
+        if (noiseDb < o.cleanBelowDb && gapDb >= (o.cleanGapDb || 0)) return { skipped: `already clean (noise floor ${noiseDb.toFixed(0)} dBFS${o.cleanGapDb ? `, ${gapDb.toFixed(0)} dB under the singing` : ""})`, noiseDb };
+        if (gapDb < 10) return { skipped: "no clear gap between the noise and the singing", noiseDb };
 
         const noise = new Float64Array(bins);
         for (const f of noiseFrames) for (let k = 0; k < bins; k++) noise[k] += P[f][k] / take;
@@ -154,7 +167,7 @@ function createDenoiseEngine() {
         const outs = [], infos = [];
         for (const ch of channels) {
             const r = cleanChannel(ch, sr, o);
-            if (r.skipped) return { channels, applied: false, reason: r.skipped, noiseDb: r.noiseDb };
+            if (r.skipped) return { channels, applied: false, reason: r.skipped, noiseDb: r.noiseDb != null ? r.noiseDb : null, digitalSilence: !!r.digitalSilence };
             outs.push(r.out); infos.push(r);
         }
         return {
@@ -453,7 +466,7 @@ function createPrepEngine(tune) {
 
         if (options.denoise) {
             progress(0.1, "Measuring the background noise");
-            const d = createDenoiseEngine().process(channels, sr, { maxReductionDb: 7, pauseReductionDb: 12, oversubtract: 1.25, cleanBelowDb: -55 });
+            const d = createDenoiseEngine().process(channels, sr, { maxReductionDb: 7, pauseReductionDb: 12, oversubtract: 1.25, cleanBelowDb: -55, cleanGapDb: 38 });
             stats.denoise = { applied: d.applied, noiseDb: d.noiseDb, reductionDb: d.reductionDb, reason: d.reason };
             if (d.applied) {
                 channels = d.channels;

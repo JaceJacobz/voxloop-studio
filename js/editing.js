@@ -99,6 +99,21 @@
         status("Split at " + fmt(ph));
     }
 
+    // Cut one clip at several moments (seconds inside the clip). Autopilot uses it to give a part of a take that sounds different (a hum,
+    // a belted note, a whisper) its own treatment (v2.26.0). One Undo puts the whole clip back. Returns the new clips in order, or null.
+    function splitAt(laneId, clipId, times, opt) {
+        const lane = lanes().find((l) => l.id === laneId), clip = lane && lane.clips.find((c) => c.id === clipId);
+        if (!clip || !clip.buffer) return null;
+        const cuts = (times || []).filter((t) => t > 0.05 && t < clip.duration - 0.05).sort((a, b) => a - b);
+        if (!cuts.length) return null;
+        if (!(opt && opt.noCheckpoint)) checkpoint();
+        const edges = [0].concat(cuts, [clip.duration]), i = lane.clips.indexOf(clip), made = [];
+        for (let k = 0; k < edges.length - 1; k++) made.push(makeClip(slice(clip.buffer, edges[k], edges[k + 1]), clip.name, clip.start + edges[k], clip));
+        lane.clips.splice(i, 1, ...made);
+        clearSel(); redraw();
+        return made;
+    }
+
     function removeSelected() {
         const s = selected();
         if (!s) { status("Tap a clip first, then Delete"); return false; }
@@ -375,7 +390,7 @@
     }
 
     window.addEventListener("vl-beat-info", paintChip);
-    window.VLEdit = { checkpoint, undo, redo, split, copy, cut, paste, del, paintAware, moveClip, nudge, snapOn: () => snapOn, setSnap, get clipboard() { return clipboard; } };
+    window.VLEdit = { checkpoint, undo, redo, split, splitAt, copy, cut, paste, del, paintAware, moveClip, nudge, snapOn: () => snapOn, setSnap, get clipboard() { return clipboard; } };
 
     function init() {
         buildBar(); buildChip(); bindZoomGestures();

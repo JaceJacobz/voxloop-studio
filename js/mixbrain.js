@@ -252,6 +252,30 @@
         return { opts: { depthDb, releaseSec, holdSec }, note: "The gate between lines is limited to " + depthDb + " dB and lets go over about " + Math.round(releaseSec * 1000) + " ms" + (B.busy < 0.4 ? " (kept shallow because the beat is sparse and a deeper gate would be heard)" : B.busy > 0.65 ? " (a bit deeper because the busy beat hides it)" : "") + ", so the room between lines isn't switched off." };
     }
 
+    // ------------------------------------------------------------------ 6c2. the background after the compressors (v2.29.1)
+    // A compressor with make-up gain brings everything up by what it takes off the loud words, and what is not singing comes up by the
+    // whole make-up: a hiss that sat 30 dB under the voice can end up 12 dB under it. Noise sets how hard a take can be compressed, so a
+    // producer listens to the gaps again after the compressors, not only before them. If the gap has closed:
+    //   1. compress less (raise the thresholds: the compressors take less off the words, so the hiss is not left behind),
+    //   2. then turn the pauses down with a gate that lets go slowly, for what is still short (only the pauses; the voice is left alone).
+    // Both stop where the song needs them to: the gap the compressors took away, never more.
+    //   m.beforeDb / m.afterDb: how far the singing sits above the background (dB) before and after the compressors; m.vibe.busy: how full the beat is.
+    function noiseGuard(m) {
+        const none = { use: false, easeDb: 0, pauseDb: 0, note: "" };
+        if (!m || !isFinite(m.beforeDb) || !isFinite(m.afterDb)) return none;
+        const busy = m.vibe && m.vibe.busy != null ? clamp(m.vibe.busy, 0, 1) : 0.5;
+        const target = r05(lerp(26, 21, busy));                        // a full beat hides more hiss than a sparse one
+        const lost = m.beforeDb - m.afterDb;
+        const need = Math.min(lost, target - m.afterDb);               // win back what the compressors took, and no more than the song needs
+        if (lost < 3 || need < 2.5) return Object.assign(none, { lost: r1(lost), targetDb: target });
+        const beatMs = m.beatMs > 0 ? m.beatMs : 550;
+        return { use: true, targetDb: target, lost: r1(lost), needDb: r1(need),
+            easeDb: r05(clamp(need / 0.6, 1.5, 9)),                        // measured: a threshold move wins back about 0.6 dB of gap per dB
+            releaseMs: Math.round(clamp(beatMs * 0.6, 300, 700)),         // lets go in time with the music, never fast enough to hear the room switch off
+            gate: function (remainingDb) { return remainingDb >= 2 ? r05(clamp(remainingDb, 2, 10)) : 0; },
+            note: "Noise guard: after the compressors the background was only " + Math.round(m.afterDb) + " dB under the singing (it was " + Math.round(m.beforeDb) + " dB before)." };
+    }
+
     // ------------------------------------------------------------------ 6d. ambient bloom: the "ocean" that keeps the song breathing after the singer stops
     function bloom(ctx, mode) {
         mode = mode || "auto";
@@ -309,5 +333,5 @@
         return { limits: { lowOverBeatDb, mudOverBeatDb, wholeSongMudSlackDb: lowVoice ? 2.5 : 2.0 }, notes };
     }
 
-    root.VLMixBrain = { ready, profile, chain, adaptRecipe, harshness, levels, master, echo, reverbTail, gate, bloom, enhanceCaps, tune, review, IDEAL_LUFS };
+    root.VLMixBrain = { ready, profile, chain, adaptRecipe, harshness, levels, master, echo, reverbTail, gate, noiseGuard, bloom, enhanceCaps, tune, review, IDEAL_LUFS };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -42,7 +42,9 @@
         var why = bk.tieNotes && bk.tieNotes.length ? " The beat never plays " + notesText(bk.tieNotes) + ", so the notes alone cannot tell them apart." : "";
         var rel = alts.filter(function (a) { return a.relative; })[0];
         var relNote = rel ? " " + label(rel) + " is the same seven notes: which one counts as home can come out either way depending on where the file starts, so the same beat saved in two files can show two different keys. Tuning is the same for both." : "";
-        p.textContent = "Also fits: " + alts.map(label).join(" or ") + "." + why + relNote;
+        var near = alts.filter(function (a) { return a.nearSet; })[0];
+        var nearNote = near && near.differsBy ? " Part of the beat leans to " + label(near) + ": the beat plays both " + near.differsBy.join(" and ") + ", which sit in different keys, so the key cannot be called with certainty. Tuning leaves both notes alone, so a sung note on either one is not pulled." : "";
+        p.textContent = "Also fits: " + alts.map(label).join(" or ") + "." + why + relNote + nearNote;
         row.appendChild(p);
         alts.slice(0, 2).forEach(function (a) { row.appendChild(button("Use " + label(a), function () { window.VLKeyFits.swapTo(a); }, false)); });
     }

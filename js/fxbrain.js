@@ -155,8 +155,8 @@
         if (A && !info.bpm) { try { const r = await A.analyzeBpm(buf); if (r && r.bpm) { info.bpm = r.bpm; info.source.bpm = "listened"; } } catch (e) { /* ignore */ } }
         if (A && !info.key) { try { const r = A.detectKey(buf); const k = r && r.key ? parseKey(r.key + " " + r.scale) : null; if (k) {
             info.key = k; info.source.key = "listened"; info.keyConfidence = r.confidence;
-            if (r.alsoAllow && r.alsoAllow.length) { k.alsoAllow = r.alsoAllow.slice(); k.tieNotes = (r.tieNotes || []).slice(); }                // keys that differ only by a note the beat never plays
-            if (r.alsoFits && r.alsoFits.length) { k.alsoFits = r.alsoFits.map((f) => ({ key: f.key, scale: f.scale, rootPc: f.rootPc, relative: !!f.relative })); if (r.ambiguous) info.keyAmbiguous = true; }
+            if (r.alsoAllow && r.alsoAllow.length) { k.alsoAllow = r.alsoAllow.slice(); k.tieNotes = (r.tieNotes || []).slice(); k.nearNotes = (r.nearNotes || []).slice(); }                // keys that differ only by a note the beat never plays
+            if (r.alsoFits && r.alsoFits.length) { k.alsoFits = r.alsoFits.map((f) => ({ key: f.key, scale: f.scale, rootPc: f.rootPc, relative: !!f.relative, nearSet: !!f.nearSet, differsBy: f.differsBy })); if (r.ambiguous || r.nearSet) info.keyAmbiguous = true; }
             // how far the beat sits from standard pitch (A = 440). Vocals are tuned to the beat, not to the grid, so they sit in tune WITH it.
             k.refCents = (r.tuningStrength >= 0.35 && Math.abs(r.tuningRaw) >= 8) ? r.tuningRaw : 0;
         } } catch (e) { /* ignore */ } }
@@ -178,29 +178,41 @@
 
     // Mains hum (50 or 60 Hz and its harmonics) is heard in the QUIETEST parts of a take. Each quiet 0.25 s window is checked at
     // 50 / 60 Hz and its first harmonics against the energy just beside them; a clear, steady peak is hum.
-    function detectHum(m, sr) {
+    // (v2.26.2: the Hann window is worked out once instead of once per sample per frequency, which gives the same numbers in a fraction
+    // of the time; and it hands control back between frequencies so a long take does not freeze the screen. detectHum() drains it at once.)
+    function* humSteps(m, sr) {
         const W = Math.round(0.25 * sr), nW = Math.floor(m.length / W); if (nW < 6) return null;
         const wins = []; for (let w = 0; w < nW; w++) { let s2 = 0; for (let i = w * W; i < (w + 1) * W; i += 4) s2 += m[i] * m[i]; wins.push([s2, w]); }
         wins.sort((a, b) => a[0] - b[0]);
         const use = wins.slice(0, Math.max(4, Math.floor(nW * 0.25))).map((x) => x[1]);
-        const goert = (w, f) => { const k = 2 * Math.cos(2 * Math.PI * f / sr); let s1 = 0, s2 = 0; for (let i = 0; i < W; i++) { const han = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (W - 1)); const x = m[w * W + i] * han + k * s1 - s2; s2 = s1; s1 = x; } return s1 * s1 + s2 * s2 - k * s1 * s2; };
-        const score = (f0) => {
+        const han = new Float64Array(W); for (let i = 0; i < W; i++) han[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (W - 1));
+        const goert = (w, f) => { const k = 2 * Math.cos(2 * Math.PI * f / sr), o = w * W; let s1 = 0, s2 = 0; for (let i = 0; i < W; i++) { const x = m[o + i] * han[i] + k * s1 - s2; s2 = s1; s1 = x; } return s1 * s1 + s2 * s2 - k * s1 * s2; };
+        const score = function* (f0) {
             let best = -99, harm = 0, lvl = -120;
             for (let h = 1; h <= 3; h++) {
                 const f = f0 * h; let pk = 0, nb = 0;
-                use.forEach((w) => { pk += goert(w, f); nb += (goert(w, f - 14 * h) + goert(w, f + 14 * h) + goert(w, f - 22 * h) + goert(w, f + 22 * h)) / 4; });
+                for (let u = 0; u < use.length; u++) {
+                    const w = use[u];
+                    pk += goert(w, f); nb += (goert(w, f - 14 * h) + goert(w, f + 14 * h) + goert(w, f - 22 * h) + goert(w, f + 22 * h)) / 4;
+                    if ((u & 31) === 31) yield;
+                }
                 const db = 10 * Math.log10((pk + 1e-18) / (nb + 1e-18)); if (h === 1) { best = db; lvl = 20 * Math.log10(Math.max(1e-9, 4 * Math.sqrt(pk / use.length) / W / Math.SQRT2)); } else if (db > 8) harm++;
+                yield;
             }
             return { db: best, harm, lvl };
         };
-        const a = score(50), b = score(60), pick = a.db >= b.db ? { hz: 50, s: a } : { hz: 60, s: b };
+        const a = yield* score(50), b = yield* score(60), pick = a.db >= b.db ? { hz: 50, s: a } : { hz: 60, s: b };
         // both a clear peak AND loud enough to hear: hum that sits below about -68 dBFS is inaudible under a beat
         const ok = pick.s.db >= 12 && (pick.s.harm >= 1 || pick.s.db >= 20) && pick.s.lvl >= -68;
         return ok ? { hz: pick.hz, strengthDb: pick.s.db, harmonics: pick.s.harm, levelDb: pick.s.lvl } : null;
     }
+    const drain = (g) => { let r; while (!(r = g.next()).done); return r.value; };
+    function detectHum(m, sr) { return drain(humSteps(m, sr)); }
 
     // ---------------------------------------------------------------- the vocal: levels, tone, pitch, delivery, quality
-    function measureVocal(ch, sr) {
+    // A generator (v2.26.2): it hands control back between its steps (and inside the slow ones) so that, on a long take, a caller on the
+    // page can let the screen breathe. measureVocal() drains it in one go, exactly as before; measureVocalAsync() yields to the screen.
+    function* measureSteps(ch, sr) {
         const m = U.mono(ch), blk = Math.round(0.05 * sr), nb = Math.floor(m.length / blk), db = [];
         for (let b = 0; b < nb; b++) { let s = 0; const a = b * blk; for (let i = a; i < a + blk; i++) s += m[i] * m[i]; db.push(10 * Math.log10(Math.max(1e-12, s / blk))); }
         const top = Math.max.apply(null, db.concat([-90]));
@@ -215,10 +227,12 @@
         let clip = 0, tot = 0; for (const c of ch) { for (let i = 0; i < c.length; i += 2) { if (Math.abs(c[i]) >= 0.985) clip++; tot++; } }
         out.clipPct = tot ? clip / tot * 100 : 0;
 
-        out.hum = detectHum(m, sr);
+        yield;
+        out.hum = yield* humSteps(m, sr);
         const lowR = U.bqRun(U.bqRun(m, U.bqCoef("lp", 80, sr, 0.7)), U.bqCoef("lp", 80, sr, 0.7));
         out.rumbleDb = dbOf(U.rms(lowR)) - dbOf(U.rms(m));
 
+        yield;
         const hf = U.bqRun(U.bqRun(m, U.bqCoef("hp", 5000, sr, 0.7)), U.bqCoef("hp", 5000, sr, 0.7));
         const b20 = Math.round(0.02 * sr), hfDb = [];
         for (let a = 0; a + b20 <= m.length; a += b20) {
@@ -248,9 +262,17 @@
 
         out.eq = null;
         const eng = engine();
-        if (eng) { try { const meas = eng.bandSpectrum(ch, sr); if (meas) out.eq = eng.planEq(meas, { quietTake: out.levelDb < -30 }, sr); } catch (e) { out.eq = null; } }
+        yield;
+        if (eng) { try { const meas = eng.bandSpectrumSteps ? yield* eng.bandSpectrumSteps(ch, sr) : eng.bandSpectrum(ch, sr); if (meas) out.eq = eng.planEq(meas, { quietTake: out.levelDb < -30 }, sr); } catch (e) { out.eq = null; } }
+        yield;
         try { out.bands = bandProfile(ch, sr, 120); } catch (e) { out.bands = null; }
         return out;
+    }
+    function measureVocal(ch, sr) { return drain(measureSteps(ch, sr)); }
+    async function measureVocalAsync(ch, sr) {
+        const g = measureSteps(ch, sr); let r;
+        while (!(r = g.next()).done) { if (root.VLYield) await root.VLYield(); }
+        return r.value;
     }
 
     // Who is singing and how clean is the take: this decides how gentle or bold the processing should be
@@ -312,6 +334,77 @@
     const LABEL = { main: "Main vocal", adlib: "Adlib", tag: "Tag", harmony: "Harmony", other: "Vocal" };
     const r1 = (v) => Math.round(v * 10) / 10, r05 = (v) => Math.round(v * 2) / 2;
 
+    // ---------------------------------------------------------------- BACKING HARMONIES (v2.26.0)
+    // What a producer decides about a harmony part, from the beat and from the voice:
+    //   how loud   (dB under the lead: set on the lane, so the mix and the Pipeline both use it)
+    //   where      (a part sung once is copied left and right; two or more parts are panned apart)
+    //   what for   (out of the bass, behind the lead, S sounds tamed because they stack, evened out, wetter than the lead)
+    // V.hv = { leadMedian, coverage, count, index } is filled in by planProject once it knows the lead and the other harmonies.
+    function harmonyLevelDb(V, B, why) {
+        const g = B.genreId || "universal", hv = V.hv || {}, prof = V.prof;
+        let db = { rnb: -6.5, afrobeats: -7.5, amapiano: -7.5, trap: -9, rap: -9.5 }[g]; if (db == null) db = -8;
+        why.push("starts at " + db + " dB for " + (B.genre && B.genre.label ? B.genre.label : "this style"));
+        const busy = (B.busy - 0.5) * 3, energy = ((B.energy == null ? 0.5 : B.energy) - 0.5) * 2;
+        if (Math.abs(busy) >= 0.4) { db += busy; why.push(busy > 0 ? "a little louder because the beat is busy and would bury it" : "a little softer because the beat is sparse and would show it"); }
+        if (Math.abs(energy) >= 0.4) { db += energy; why.push(energy > 0 ? "a touch fuller because the beat is energetic" : "a touch lighter because the beat is gentle"); }
+        if (hv.leadMedian != null && V.pitch && V.pitch.midi) {
+            const v = []; for (let i = 0; i < V.pitch.midi.length; i++) if (!isNaN(V.pitch.midi[i])) v.push(V.pitch.midi[i]);
+            const mine = v.length ? median(v) : NaN;
+            if (!isNaN(mine)) { const d = Math.abs(mine - hv.leadMedian); if (d < 3) { db -= 1.5; why.push("lower because it sits in the lead's own range and would mask it"); } else if (d > 9) { db += 0.5; why.push("a bit louder because it sits well away from the lead's range"); } }
+        }
+        if (hv.coverage != null) { if (hv.coverage > 0.7) { db -= 1; why.push("lower because it runs under most of the lead (a bed, not a feature)"); } else if (hv.coverage < 0.3) { db += 0.5; why.push("a bit louder because it only appears on a few lines"); } }
+        if (hv.count > 1) { const a = -1.5 * Math.log2(hv.count); db += a; why.push(Math.abs(a).toFixed(1).replace(/\.0$/, "") + " dB lower each because " + hv.count + " harmony parts add up"); }
+        if (prof.range === "low") { db -= 1; why.push("lower because a low voice is heavy as a backing part"); } else if (prof.range === "high") { db += 0.5; why.push("a bit louder because a high thin voice sits easily behind the lead"); }
+        return Math.round(clamp(db, -14, -3.5) * 2) / 2;
+    }
+
+    // Reshape the chain decide() built for a normal part into the chain a harmony part needs. Changes the chain and the findings in place.
+    function harmonyProduce(chain, say, V, B, style) {
+        const meas = V.meas, hv = V.hv || {}, byType = (t) => chain.find((c) => c.type === t), idx = (t) => chain.findIndex((c) => c.type === t);
+        const g = GENRE[B.genreId] || GENRE.universal, sm = STYLE_MUL[style] || STYLE_MUL.polished, beatMs = B.bpm ? 60000 / B.bpm : 600;
+        const note = (it, text) => { it.reason = (it.reason ? it.reason + " " : "") + text; };
+        // 1. out of the bass, and a step behind the lead
+        const eq = byType("eq");
+        if (eq) {
+            eq.params.hp = Math.max(eq.params.hp || 0, 170);
+            eq.params.presG = Math.min(eq.params.presG || 0, -1.5);
+            if (B.bright > 0.55) eq.params.air = Math.min(eq.params.air || 0, -1);
+            note(eq, "As a harmony it goes behind the lead: low cut raised to " + eq.params.hp + " Hz so it stays out of the bass, a little less presence (" + eq.params.presG + " dB) so the lead's words stay in front" + (B.bright > 0.55 ? ", and a softer top because the beat is bright" : "") + ".");
+        }
+        // 2. S sounds from two or three voices add up
+        const de = byType("deess");
+        if (de) { de.params.amount = Math.min(12, (de.params.amount || 4) + 2); note(de, "Two voices singing the same S sounds add up, so this is 2 dB stronger than for a lead."); }
+        else if (meas.sibIdx > 7) { chain.splice(Math.max(0, idx("eq")), 0, mkItem("deess", { amount: 4, freq: V.prof.range === "high" ? 6800 : V.prof.range === "low" ? 5200 : 6000 }, "S sounds from a harmony stack on the lead's own S sounds, so they are softened here even though a lead would not need it.")); }
+        // 3. steady level: a harmony that jumps in volume is heard as a mistake
+        if (!byType("comp") && meas.rangeDb > 5) {
+            const ratio = r1(clamp(2.4 * g.comp * sm.comp, 2, 4)), thr = Math.round(clamp(pct(meas.levels, 0.55) - 1, -45, -10)), rel = Math.round(clamp(beatMs / 2, 70, 260));
+            let gr = 0; meas.levels.forEach((l) => { gr += Math.max(0, l - thr) * (1 - 1 / ratio); }); gr /= Math.max(1, meas.levels.length);
+            const at = idx("reverb"); chain.splice(at < 0 ? chain.length : at, 0, mkItem("comp", { thr, ratio, atk: 7, rel, makeup: Math.round(clamp(gr * 0.75 + 0.5, 1, 6)) }, "Harmonies need an even level: loud and quiet words are " + meas.rangeDb.toFixed(0) + " dB apart here."));
+        }
+        // 4. wetter and darker than the lead, so it sits behind it
+        const rv = byType("reverb");
+        if (rv) {
+            rv.params.mix = Math.round(clamp(rv.params.mix * 1.25, 4, 45)); rv.params.predelay = Math.min(60, rv.params.predelay + 10);
+            rv.params.decay = Math.round(rv.params.decay * 1.1 * 100) / 100; rv.params.lp = Math.max(4500, rv.params.lp - 800);
+            note(rv, "As a harmony it gets about a quarter more room, a longer predelay and a darker top than a lead, which pushes it behind the lead.");
+        }
+        // 5. width is made by a left/right pair or by panning (below), not by the widener
+        const ix = idx("imager"); if (ix >= 0) chain.splice(ix, 1);
+        let stereo = "keep";
+        const at = () => { const i = idx("reverb"); return i < 0 ? chain.length : i; };
+        if (V.stereo > 0.25) { say(true, "This harmony was recorded wide already, so I kept its stereo image."); }
+        else if ((hv.count || 1) > 1) {
+            const order = [-45, 45, -25, 25, -60, 60], pan = order[(hv.index || 0) % order.length];
+            chain.splice(at(), 0, mkItem("level", { gain: 0, pan }, "There are " + hv.count + " harmony parts, so this one is placed " + Math.abs(pan) + "% " + (pan < 0 ? "left" : "right") + " and the next goes the other way, instead of all of them piling up in the middle."));
+            stereo = pan;
+        } else {
+            const spread = Math.round(clamp(88 * (1 - 0.3 * B.busy), 55, 90)), delay = Math.round(clamp(18 - 4 * B.busy, 12, 20));
+            chain.splice(at(), 0, mkItem("doubler", { centre: 0, level: -3, delay, detune: 6, spread }, "A single harmony is copied twice: one copy panned left, one right, a few milliseconds apart and a few cents apart, so it is wide and does not lean to one side" + (B.busy > 0.65 ? " (a little narrower because the beat is busy)" : "") + "."));
+            stereo = "pair";
+        }
+        return { stereo };
+    }
+
     // ---------------------------------------------------------------- DECISIONS for one clip (pure: same vocal + same beat = same answer)
     function decide(type, V, B, style, key) {
         const find = [], chain = [], say = (ok, text) => find.push({ ok, text });
@@ -320,27 +413,43 @@
         const beatMs = B.bpm ? 60000 / B.bpm : 600;
         const gentle = prof.quality < 0.7;                                   // a rough take gets gentler boosts (boosting lifts the noise too)
 
-        // ---- pitch
+        // ---- pitch (v2.26.0): FIRST the notes are drawn where they belong, the way a producer does it in a Melodyne-style graph (the Pitch editor);
+        // THEN the tuner polishes what is left. A vocal sung in another key is moved into the beat's key as a whole before any note is touched.
+        const np = V.notePlan, keyName = key ? key.label : "the key";
+        let stT = st;
         if (prof.delivery === "rapped" && !V.forceTune) {
             say(true, "This sounds rapped or spoken (few held notes), so I left tuning off. Tuning would make it sound odd.");
-        } else if (st && st.voicedFrames > 60) {
-            const w25 = st.within25Pct;
-            // Skip only a take that is already essentially exact (nearly every note within 10 cents). "Within a quarter-tone" is far too loose:
-            // it lets notes sit 20 cents off the key and still sound out of tune.
-            const w10 = st.within10Pct != null ? st.within10Pct : 0;
-            if (w10 >= 90 && w25 >= 97) say(true, "Pitch is already exact (" + Math.round(w10) + "% within 10 cents of the key), so no tuning needed.");
-            else {
-                const raw = clamp((92 - w25) / 50, 0, 1);
-                let speed = g.tune * sm.tune * (prof.delivery === "mixed" ? 1.35 : 1) * (1 - 0.35 * raw);
-                if (prof.sustained != null && prof.sustained > 0.8) speed *= 1.1;
-                speed = Math.round(clamp(speed, 3, 120));
-                say(false, "About " + Math.round(100 - w25) + "% of the singing drifts more than a quarter-tone from " + (key ? key.label : "the key") + (V.keyNote || "") + ".");
-                chain.push(mkItem("tune", {
-                    key: key ? NOTE[key.rootPc] : "auto", scale: key ? key.scale : "major", speed,
-                    humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: prof.delivery === "mixed" ? 85 : 100
-                }, "Pulls the off-notes into " + (key ? key.label : "the key") + " at " + speed + " ms. " + (speed < 15 ? "That's fast, for the modern tuned sound that suits " + (B.genre ? B.genre.label : "this beat") + "." : speed > 45 ? "That's slow so it still sounds natural." : "A middle setting that keeps it natural but clean.")));
+        } else {
+            if (np && (np.total >= 2 || V.partKind) && (np.drawn > 0)) {
+                const sh = np.shift || 0, bef = np.before.within25Pct;
+                if (sh) say(false, "This vocal is sung in a different key from the beat (" + keyName + "): its notes fit the key about " + Math.round(bef) + "% of the time as sung.");
+                else say(false, "About " + Math.round(100 - bef) + "% of the notes sit more than a quarter-tone away from " + keyName + (V.keyNote || "") + ".");
+                const it = mkItem("pitchedit", { variation: 100, moves: np.moves }, "Drew " + np.drawn + " of " + np.total + " notes onto " + keyName + (np.fixedIntervals ? " (" + np.fixedIntervals + " moved so the harmony makes a pleasant interval with the lead)" : "") + ", note by note in the Pitch editor" + (sh ? ", after moving the whole melody " + Math.abs(sh) + " semitone" + (Math.abs(sh) === 1 ? "" : "s") + (sh > 0 ? " up" : " down") + " into the beat's key so its shape stays the same" : "") + ". The tuner then only has the little leftovers to fix.");
+                it.by = "autopilot";
+                chain.push(it);
+                say(true, "Pitch editor first: " + np.drawn + " note" + (np.drawn === 1 ? "" : "s") + " placed" + (sh ? " (the whole melody moved " + Math.abs(sh) + " semitone" + (Math.abs(sh) === 1 ? "" : "s") + (sh > 0 ? " up" : " down") + ")" : "") + "; " + Math.round(np.after.within25Pct) + "% of the singing is now within a quarter-tone of the key" + (st ? " (was " + Math.round(np.before.within25Pct) + "%)" : "") + ".");
+                stT = Object.assign({}, st || {}, { voicedFrames: np.after.voicedFrames, within25Pct: np.after.within25Pct, within10Pct: np.after.within10Pct });
             }
-        } else say(true, "I couldn't track enough clear notes to judge the pitch, so I left tuning off.");
+            if (stT && stT.voicedFrames > 60) {
+                const w25 = stT.within25Pct;
+                // Skip only a take that is already essentially exact (nearly every note within 10 cents). "Within a quarter-tone" is far too loose:
+                // it lets notes sit 20 cents off the key and still sound out of tune.
+                const w10 = stT.within10Pct != null ? stT.within10Pct : 0;
+                if (w10 >= 90 && w25 >= 97) say(true, (np && np.drawn ? "After the notes were placed, pitch" : "Pitch") + " is already exact (" + Math.round(w10) + "% within 10 cents of the key), so no tuning needed.");
+                else {
+                    const raw = clamp((92 - w25) / 50, 0, 1);
+                    let speed = g.tune * sm.tune * (prof.delivery === "mixed" ? 1.35 : 1) * (1 - 0.35 * raw);
+                    if (prof.sustained != null && prof.sustained > 0.8) speed *= 1.1;
+                    speed = Math.round(clamp(speed, 3, 120));
+                    if (!(np && np.drawn)) say(false, Math.round(100 - w25) >= 1 ? "About " + Math.round(100 - w25) + "% of the singing drifts more than a quarter-tone from " + keyName + (V.keyNote || "") + "." : "The notes are close to " + keyName + (V.keyNote || "") + ", but only " + Math.round(w10) + "% are within 10 cents, so they still sound a little loose.");
+                    else say(false, "After the notes were placed, about " + Math.round(100 - w25) + "% of the singing still drifts a little inside the notes: that is the tuner's job.");
+                    chain.push(mkItem("tune", {
+                        key: key ? NOTE[key.rootPc] : "auto", scale: key ? key.scale : "major", speed,
+                        humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: prof.delivery === "mixed" ? 85 : 100
+                    }, (np && np.drawn ? "Polishes what is left after the notes were drawn: " : "Pulls the off-notes into " + keyName + " at ") + (np && np.drawn ? "pulls the small drifts into " + keyName + " at " : "") + speed + " ms. " + (speed < 15 ? "That's fast, for the modern tuned sound that suits " + (B.genre ? B.genre.label : "this beat") + "." : speed > 45 ? "That's slow so it still sounds natural." : "A middle setting that keeps it natural but clean.")));
+                }
+            } else say(true, "I couldn't track enough clear notes to judge the pitch, so I left tuning off.");
+        }
 
         // ---- the room between lines: hiss, bleed and mains hum. A gate only helps when there really are gaps to quiet.
         {
@@ -434,10 +543,10 @@
         else if (style === "big") say(true, "Skipped added warmth because the take is rough and it would bring up the noise.");
 
         // ---- backing parts: width depends on how crowded the beat is
-        if (type === "adlib" || type === "harmony" || type === "tag") {
+        if ((type === "adlib" || type === "harmony" || type === "tag") && V.role !== "harmony") {
             const width = Math.round((type === "harmony" ? 150 : 140) * (1 - 0.2 * B.busy) + (B.space > 0.6 ? 10 : 0));
             chain.push(mkItem("imager", { width }, "Spreads this part wide (" + width + "%) so the lead stays in the middle" + (B.busy > 0.65 ? ", a little less because the beat is already full" : "") + "."));
-            say(true, (LABEL[type] || "This part") + "s sit better wide, so I'm widening it and leaving the lead centred.");
+            say(true, (LABEL[type] ? LABEL[type].replace(/y$/, "ie") + "s" : "This part") + " sit better wide, so I'm widening " + (LABEL[type] ? "them" : "it") + " and leaving the lead centred.");
         }
 
         // ---- space: size, brightness and amount follow tempo, genre, how full the beat is, and how wet the take already is
@@ -453,36 +562,194 @@
 
         if (meas.peakDb > -1.5) chain.push(mkItem("limit", { gain: 0, ceiling: -1 }, "Safety ceiling: the take peaks at " + meas.peakDb.toFixed(1) + " dB."));
         if (prof.quality < 0.7 && prof.qualityNotes.length) say(false, "This take is " + prof.qualityNotes.join(" and ") + ", so I kept the boosts gentle. A cleaner re-record would help more than any plugin.");
-        return { findings: find, chain };
+        let levelRel = null, stereo = null, levelWhy = "";
+        if (V.role === "harmony") {
+            const why = []; levelRel = harmonyLevelDb(V, B, why); levelWhy = why.join("; ");
+            const h = harmonyProduce(chain, say, V, B, style); stereo = h.stereo;
+            say(true, "Harmony: " + Math.abs(levelRel) + " dB under the lead (" + levelWhy + ").");
+        }
+        let partLevel = null;
+        if (V.partKind && V.partKind !== "normal") partLevel = partProduce(chain, say, V, B, style, find).level;
+        return { findings: find, chain, levelRel, levelWhy, stereo, partLevel };
     }
 
-    async function analyzeClip(ch, sr, ctx) {
-        const type = ctx.type || "main", style = ctx.style || "polished", beat = ctx.beat || {};
+    // ---------------------------------------------------------------- PARTS THAT SOUND DIFFERENT (v2.26.0)
+    // A verse is often sung one way with one bit sung another way (a hum in the intro, a belted note, a floated falsetto, a whisper).
+    // The tuning, the effects and the level that suit the rest can sound wrong on that bit, so passages.js cuts it out and each piece is
+    // listened to on its own; this reshapes the chain decide() made for the piece, for what the piece IS.
+    // V.partInfo = { kind, db (this part's level), baselineDb (the take's normal singing level) } from passages.js.
+    function partProduce(chain, say, V, B, style, find) {
+        const kind = V.partKind, info = V.partInfo || {}, meas = V.meas;
+        const byType = (t) => chain.find((c) => c.type === t), drop = (t) => { const i = chain.findIndex((c) => c.type === t); if (i >= 0) chain.splice(i, 1); return i >= 0; };
+        const note = (it, text) => { if (it) it.reason = (it.reason ? it.reason + " " : "") + text; };
+        const gap = info.baselineDb != null && info.db != null ? info.baselineDb - info.db : null;       // positive: softer than the take's normal singing
+        const beatMs = B.bpm ? 60000 / B.bpm : 600;
+        const putLevel = (gain, why) => {
+            gain = Math.round(clamp(gain, -12, 6) * 2) / 2; if (Math.abs(gain) < 0.5) return 0;
+            const at = chain.findIndex((c) => c.type === "limit"); chain.splice(at < 0 ? chain.length : at, 0, mkItem("level", { gain, pan: 0 }, why)); return gain;
+        };
+        // what noise cleaning said about a part that IS the steady or breathy sound: it must not be told to the person as a problem, nor cleaned away
+        const forget = (re) => { for (let i = find.length - 1; i >= 0; i--) if (re.test(find[i].text || "")) find.splice(i, 1); };
+        let level = 0;
+        const eq = byType("eq"), rv = byType("reverb"), tn = byType("tune"), pe = byType("pitchedit"), cm = byType("comp"), de = byType("deess");
+        if (kind === "hum") {
+            drop("gate"); drop("sat"); drop("imager"); drop("clean"); forget(/steady hum or whine|Background noise cleaned|sudden noise|Heard .*hum in the quiet/);       // a hum is soft: a gate would chop it, noise cleaning would take its steady tone for a fan, and it has no S sounds to soften
+            if (de) { drop("deess"); }
+            if (eq) { eq.params.hp = Math.max(eq.params.hp || 0, 110); eq.params.presG = Math.min(eq.params.presG || 0, 0); eq.params.air = Math.min(eq.params.air || 0, 0); note(eq, "A hum has no words to push forward, so there is no presence or air boost on it."); }
+            if (tn) { tn.params.speed = Math.max(tn.params.speed, 40); tn.params.amount = Math.min(tn.params.amount, 85); note(tn, "Slower and a little lighter than the verse, because a hum has no hard attack and over-tuning shows."); }
+            if (!cm && meas.rangeDb > 4) chain.splice(Math.max(0, chain.findIndex((c) => c.type === "reverb")), 0, mkItem("comp", { thr: Math.round(clamp(pct(meas.levels, 0.5), -45, -15)), ratio: 2, atk: 20, rel: Math.round(clamp(beatMs / 2, 120, 320)), makeup: 1 }, "A hum that swells and fades is evened out so the quiet start is not lost under the beat."));
+            if (rv) { rv.params.mix = Math.round(clamp(rv.params.mix * 1.3, 8, 45)); rv.params.predelay = Math.min(60, rv.params.predelay + 8); rv.params.lp = Math.min(rv.params.lp, 5600); note(rv, "A hum in an intro sits in a room: about a third more reverb with a darker top than the verse."); }
+            const target = B.busy < 0.35 ? 7 : 6;                         // a hum is a texture under the lead's level, not a part that competes with it
+            if (gap == null) level = putLevel(-5, "The hum is trimmed 5 dB so it stays a soft texture and not a lead.");
+            else if (gap < target) level = putLevel(-(target - gap), "The hum is brought down " + (target - gap).toFixed(1).replace(/\.0$/, "") + " dB so it sits " + target + " dB under the normal singing, not as loud as the verse (it was only " + Math.max(0, gap).toFixed(1).replace(/\.0$/, "") + " dB under).");
+            say(true, "This part is a hum, so it is treated as a hum: no gate, no presence boost, " + (level ? "trimmed " + Math.abs(level) + " dB, " : "left at its soft level, ") + "more room, and the fader ride is told never to lift it.");
+        } else if (kind === "whisper") {
+            drop("tune"); drop("pitchedit"); drop("gate"); drop("clean"); drop("sat"); forget(/Background noise cleaned|steady hum or whine|sudden noise|drifts more than a quarter-tone|sit more than a quarter-tone|Heard .*hum in the quiet|noise in the quiet|After the notes were placed|Pitch editor first/);   // a whisper has no pitch to tune, and noise cleaning or a gate would eat it
+            if (eq) { eq.params.hp = Math.max(eq.params.hp || 0, 150); eq.params.presG = Math.min(eq.params.presG || 0, 0.5); note(eq, "A whisper is all breath: low cut only, no extra presence."); }
+            if (de) { de.params.amount = Math.max(2, (de.params.amount || 4) - 2); note(de, "Gentler than the verse: the breath in a whisper IS the sound."); }
+            if (rv) { rv.params.mix = Math.round(clamp(rv.params.mix * 0.65, 4, 30)); rv.params.decay = Math.round(rv.params.decay * 0.85 * 100) / 100; note(rv, "A whisper washes out quickly in reverb, so there is about a third less than on the verse."); }
+            if (gap != null && gap > 8) level = putLevel(Math.min(4, (gap - 8) * 0.5 + 1), "A whisper is much quieter than the singing around it, so it is lifted a little (it would disappear under the beat).");
+            say(true, "This part is whispered, so no tuning (there is no pitch to tune), no noise cleaning or gate (they would eat the breath), less reverb" + (level ? ", and a small lift of " + level + " dB" : "") + ".");
+        } else if (kind === "belt") {
+            if (tn) { tn.params.speed = Math.round(clamp(tn.params.speed * 1.6, 20, 140)); tn.params.humanize = Math.max(tn.params.humanize || 0, 55); tn.params.flex = Math.max(tn.params.flex || 0, 8); note(tn, "Slower and looser than on the verse: a pushed or belted note scoops and bends on purpose, and fast tuning makes that sound robotic."); }
+            if (de) { de.params.amount = Math.min(12, (de.params.amount || 4) + 1.5); note(de, "More than the verse: louder singing makes S and T sounds sharper."); }
+            else if (meas.sibIdx > 6) chain.splice(Math.max(0, chain.findIndex((c) => c.type === "eq")), 0, mkItem("deess", { amount: 4, freq: V.prof.range === "high" ? 6800 : V.prof.range === "low" ? 5200 : 6000 }, "Loud singing sharpens S sounds, so they are softened on this part."));
+            if (eq) { eq.params.presG = Math.min(eq.params.presG || 0, -1); note(eq, "A belted note is already full of presence, so it is taken back 1 dB to avoid a harsh edge."); }
+            if (cm) { cm.params.thr = Math.max(-45, cm.params.thr - 3); cm.params.ratio = r1(Math.min(6, cm.params.ratio + 0.6)); note(cm, "Catches the loud notes sooner."); }
+            else chain.splice(Math.max(0, chain.findIndex((c) => c.type === "reverb")), 0, mkItem("comp", { thr: Math.round(clamp(pct(meas.levels, 0.6) - 2, -40, -8)), ratio: 3, atk: 8, rel: Math.round(clamp(beatMs / 2, 80, 240)), makeup: 1 }, "Loud notes are caught so they do not jump out of the mix."));
+            if (rv) { rv.params.mix = Math.round(clamp(rv.params.mix * 0.75, 4, 40)); rv.params.decay = Math.round(rv.params.decay * 0.85 * 100) / 100; note(rv, "Loud, held notes would wash in a long reverb, so it is shorter and 25% less here."); }
+            if (!byType("limit")) chain.push(mkItem("limit", { gain: 0, ceiling: -1.5 }, "Belted notes peak first, so a safety ceiling is kept on this part."));
+            if (gap != null && gap < -7) level = putLevel(-(Math.min(4, -gap - 6)), "The belted part is " + Math.abs(gap).toFixed(0) + " dB above the normal singing, so it is eased down a little; it still stays the loudest part.");
+            say(true, "This part is belted (louder and brighter), so tuning is slower and looser, S sounds and presence are watched, and the compressor catches it sooner" + (level ? "; eased down " + Math.abs(level) + " dB" : "") + ".");
+        } else if (kind === "falsetto") {
+            if (tn) { tn.params.speed = Math.round(clamp(tn.params.speed * 1.8, 25, 160)); tn.params.amount = Math.min(tn.params.amount, 85); note(tn, "Gentle and slow: a floated falsetto note wavers a little by nature, and hard tuning on a thin voice sounds artificial."); }
+            if (eq) { eq.params.presG = Math.min(eq.params.presG || 0, -0.5); if (B.bright < 0.5) eq.params.air = Math.max(eq.params.air || 0, 0.5); note(eq, "A thin falsetto gets edgy quickly, so no presence boost" + (B.bright < 0.5 ? ", with a touch of air because the beat is dark" : "") + "."); }
+            if (cm) { cm.params.ratio = r1(Math.max(1.6, cm.params.ratio - 0.5)); note(cm, "Lighter than the verse: a soft high note should stay delicate."); }
+            if (rv) { rv.params.mix = Math.round(clamp(rv.params.mix * 1.25, 6, 45)); rv.params.predelay = Math.min(60, rv.params.predelay + 8); note(rv, "A floated high note sits in more air: about a quarter more reverb with a longer predelay."); }
+            if (gap != null && gap > 6) level = putLevel(Math.min(3.5, (gap - 6) * 0.6 + 1), "The falsetto is " + gap.toFixed(0) + " dB softer than the normal singing, so it is lifted a little so it is not lost.");
+            say(true, "This part is falsetto, so it gets gentler and slower tuning, no presence boost, more air and reverb" + (level ? ", and a lift of " + level + " dB" : "") + ".");
+        }
+        return { level };
+    }
+
+    // How wide is this recording already? (a backing part that was recorded in stereo does not need a stereo pair made from it)
+    function stereoWidth(ch) {
+        if (!ch || ch.length < 2) return 0;
+        let m = 0, d = 0; const n = Math.min(ch[0].length, ch[1].length), step = Math.max(1, Math.floor(n / 200000));
+        for (let i = 0; i < n; i += step) { const a = ch[0][i], b = ch[1][i]; m += (a + b) * (a + b) / 4; d += (a - b) * (a - b) / 4; }
+        return m > 0 ? Math.sqrt(d / m) : 0;
+    }
+
+    // ---------------------------------------------------------------- doing several things at once, and stopping (v2.26.2)
+    const stoppedError = () => { const e = new Error("Cancelled"); e.cancelled = true; return e; };
+    const stopIf = (signal) => { if (signal && signal.aborted) throw stoppedError(); };
+    // Like Promise.all(list.map(fn)), but at most `limit` at a time, results in the list's order, the first failure stops the rest from starting.
+    async function pmap(list, limit, fn, signal) {
+        const out = new Array(list.length); let next = 0, failed = null;
+        const run = async () => {
+            while (!failed) {
+                try { stopIf(signal); } catch (e) { failed = e; return; }
+                const i = next++; if (i >= list.length) return;
+                try { out[i] = await fn(list[i], i); } catch (e) { failed = failed || e; return; }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, list.length)) }, run));
+        if (failed) throw failed;
+        return out;
+    }
+    // How many takes may be listened to at once: not more than there are engine workers (plus one, so the page's own measuring of one
+    // take overlaps the engine's work on another), and not so many that their audio copies outgrow the memory allowance.
+    function parallelFor(longestSec, forced) {
+        if (forced > 0) return Math.floor(forced);
+        const workers = Fx.workerLimit ? Fx.workerLimit() : 1, budget = Fx.byteBudget ? Fx.byteBudget() : 160 * 1048576;
+        const per = Math.max(1, longestSec) * 44100 * 4 * 3;
+        return Math.max(1, Math.min(workers + 1, 4, Math.floor(budget / per)));
+    }
+
+    // What a worker needs to see of a take: its pitch track when we already have it (the same audio, so the same track: nothing is lost by
+    // not reading it again, and the audio itself does not have to be copied over), otherwise the audio.
+    function trackArgs(ch, pitch) {
+        if (pitch && pitch.midi && pitch.hop && pitch.midi.length) return { track: { midi: pitch.midi, hop: pitch.hop } };
+        return { mono: U.mono(ch) };
+    }
+
+    // Listen to one take (or one part of a take). Everything that is measured about it ends up in V; produce() turns V into a plan.
+    // ctx: type, style, beat, voiceOverride, forceTune, role ("harmony" = a backing harmony part), lead (the lead's final notes in this
+    // clip's time, for a harmony), transpose (move the melody by this many semitones: the same move the rest of the take got),
+    // noPassages (do not look for parts that sound different: this already IS one part).
+    async function listen(ch, sr, ctx) {
+        const type = ctx.type || "main", beat = ctx.beat || {};
         const B = Object.assign({ bpm: null, key: null, busy: 0.5, bright: 0.5, space: 0.5, energy: 0.5, lowWeight: 0.5, genreId: "universal", genre: null, bands: null, sections: [] }, beat);
-        const meas = measureVocal(ch, sr);
-        if (meas.activeSec < 0.3) return { findings: [{ ok: true, text: "Almost no singing here, so I left it alone." }], chain: [], meas };
+        const sig = ctx.signal;                                                           // (v2.26.2) an AbortSignal: stop when the person taps Cancel
+        stopIf(sig);
+        const meas = await measureVocalAsync(ch, sr);
+        stopIf(sig);
+        if (meas.activeSec < 0.3) return { quiet: true, meas, B, type };
 
         let pitch = null;
-        try { pitch = await Fx.runTask("analyze", { mono: U.mono(ch), sr, rootPc: B.key ? B.key.rootPc : 0, scale: B.key ? B.key.scale : "major", refCents: B.key ? (B.key.refCents || 0) : 0 }); } catch (e) { pitch = null; }
+        try { pitch = await Fx.runTask("analyze", { mono: U.mono(ch), sr, rootPc: B.key ? B.key.rootPc : 0, scale: B.key ? B.key.scale : "major", refCents: B.key ? (B.key.refCents || 0) : 0 }, { signal: sig }); } catch (e) { if (e && e.cancelled) throw e; pitch = null; }
         let key = B.key || null, keyNote = "";
-        // A key the Beat Lab told us, or that YOU set in Studio, is the truth: the singing never overrules it. Only a key that was
-        // listened to can be second-guessed (v2.25.5: a corrected key used to be treated like a listened-to one here).
+        // A key the Beat Lab told us, or that YOU set in Studio, is the truth: the singing never overrules it. A key that was listened to is
+        // trusted when the listening was sure of it (v2.26.0): a vocal sung in another key is then MOVED into the beat's key (the note planner
+        // below does it), not allowed to drag the beat's key over to its own. Only an unsure reading can be second-guessed by the singing.
         const keyIsExact = ctx.beatKeyConfidence === 1 || !!(B.source && (B.source.key === "set by you" || B.source.key === "Beat Lab"));
+        const beatTrusted = keyIsExact || (B.keyConfidence != null && B.keyConfidence >= 0.5 && !B.keyAmbiguous);
         if (pitch && pitch.notes && pitch.notes.length >= 3) {
             const guess = keyFromNotes(pitch.notes, pitch.hop && pitch.sr ? pitch.hop / pitch.sr : 0);
             if (!key) { key = guess; keyNote = " (key worked out from the singing)"; }
             else if (guess && !(guess.rootPc === key.rootPc && guess.scale === key.scale)) {
                 try {
-                    const alt = await Fx.runTask("analyze", { mono: U.mono(ch), sr, rootPc: guess.rootPc, scale: guess.scale });
-                    if (alt.stats && pitch.stats && alt.stats.inKeyPct > pitch.stats.inKeyPct + 18 && !keyIsExact) { key = guess; keyNote = " (the vocal fits " + guess.label + " better than the beat's reading)"; pitch = alt; }
-                } catch (e) { /* keep beat key */ }
+                    const alt = await Fx.runTask("analyze", Object.assign({ sr, rootPc: guess.rootPc, scale: guess.scale }, trackArgs(ch, pitch)), { signal: sig });
+                    if (alt.stats && pitch.stats && alt.stats.inKeyPct > pitch.stats.inKeyPct + 18 && !beatTrusted) { key = guess; keyNote = " (the vocal fits " + guess.label + " better than the beat's reading)"; pitch = alt; }
+                } catch (e) { if (e && e.cancelled) throw e; /* keep beat key */ }
             }
         }
         const prof = profileVocal(meas, pitch, { ch, sr, override: ctx.voiceOverride });
         let noise = null;
         try { noise = root.VLClean ? await root.VLClean.analyze(ch, sr) : null; } catch (e) { noise = null; }      // background: fans, wind, cars, shouting
-        const r = decide(type, { meas, prof, pitch, keyNote, noise, forceTune: ctx.forceTune }, B, style, key);
-        return { findings: r.findings, chain: r.chain, meas, key, pitch, prof };
+        stopIf(sig);
+
+        // line by line (phrasebrain.js): which lines are rapped, which are sung, which use a note outside the plain key on purpose
+        let lineInfo = null;
+        try { if (root.PhraseBrain && pitch && pitch.notes && key) lineInfo = root.PhraseBrain.analyze({ notes: pitch.notes, hopSec: pitch.hop / pitch.sr, key: { rootPc: key.rootPc, scale: key.scale }, refCents: key.refCents || 0, totalSec: ch[0].length / sr }); } catch (e) { lineInfo = null; }
+
+        // parts of the take that sound different (a hum, a belted note, a falsetto, a whisper)
+        let passages = null;
+        if (!ctx.noPassages && root.VLPassages && pitch && pitch.midi) { try { passages = root.VLPassages.analyze(ch, sr, { midi: pitch.midi, hop: pitch.hop, sr: pitch.sr || sr }); } catch (e) { passages = null; } }
+
+        const V = { meas, prof, pitch, keyNote, noise, forceTune: ctx.forceTune, key, B, type, role: ctx.role || null, lineInfo, passages, stereo: stereoWidth(ch), ch, sr, partKind: ctx.partKind || null, partInfo: ctx.partInfo || null };
+        await planNotesFor(V, ctx);
+        return V;
+    }
+
+    // Where should every note sit? The Pitch editor's job, planned BEFORE the tuner (v2.26.0): see planNotes in fxrack-dsp.js.
+    async function planNotesFor(V, ctx) {
+        V.notePlan = null;
+        const { key, pitch, prof } = V;
+        const rapped = prof.delivery === "rapped" && !V.forceTune;
+        if (!key || !pitch || !pitch.notes || pitch.notes.length < (ctx.transpose != null ? 1 : 2) || rapped || ctx.handPitched || ctx.notes === false) return;       // (a one-note hum still follows the move the rest of the take got)
+        const li = V.lineInfo, trust = li && !li.globalMismatch && li.keyCoverage >= 0.55;
+        const skip = li ? li.phrases.filter((p) => p.delivery === "rapped").map((p) => ({ start: p.start, end: p.end })) : [];
+        const softer = ctx.partKind === "falsetto" || ctx.partKind === "belt" || ctx.partKind === "hum";                // notes that are pushed or floated are corrected only when clearly off
+        try {
+            V.notePlan = await Fx.runTask("planNotes", {
+                ...trackArgs(V.ch, pitch), sr: V.sr, rootPc: key.rootPc, scale: key.scale, alsoAllow: key.alsoAllow, refCents: key.refCents || 0,
+                zones: trust ? li.zones : undefined, skip, lead: ctx.lead, transpose: ctx.transpose,
+                leaveCents: softer ? 35 : prof.delivery === "mixed" ? 32 : 22
+            }, { signal: ctx.signal });
+        } catch (e) { if (e && e.cancelled) throw e; V.notePlan = null; }
+    }
+
+    function produce(V, ctx) {
+        const style = ctx.style || "polished", type = V.type;
+        if (V.quiet) return { findings: [{ ok: true, text: "Almost no singing here, so I left it alone." }], chain: [], meas: V.meas };
+        const r = decide(type, V, V.B, style, V.key);
+        return { findings: r.findings, chain: r.chain, meas: V.meas, key: V.key, pitch: V.pitch, prof: V.prof, lineInfo: V.lineInfo, passages: V.passages, notePlan: V.notePlan, levelRel: r.levelRel, levelWhy: r.levelWhy, stereo: r.stereo, partLevel: r.partLevel, V };
+    }
+
+    async function analyzeClip(ch, sr, ctx) {
+        const V = await listen(ch, sr, ctx);
+        return produce(V, ctx);
     }
 
     // ---------------------------------------------------------------- flavour placement (only when asked): based on the singing's gaps and the beat's big moments
@@ -589,34 +856,208 @@
     // ---------------------------------------------------------------- whole project
     function describeBeat(B) { return (B.genre && B.genre.decided ? B.genre.label + " · " : "") + (B.bpm ? Math.round(B.bpm) + " BPM · " : "") + (B.key ? B.key.label + " · " : "") + B.mood; }
 
+    // ---------------------------------------------------------------- the song as a whole (v2.26.0)
+    // The final notes of a take in SONG time: where each note will sit after the Pitch editor, or as sung when nothing was drawn.
+    function noteSpans(V, clipStart) {
+        if (!V || V.quiet) return [];
+        if (V.notePlan && V.notePlan.notes) return V.notePlan.notes.map((n) => ({ t0: clipStart + n.t0, t1: clipStart + n.t1, midi: n.to }));
+        const p = V.pitch; if (!p || !p.notes || !p.hop || !p.sr) return [];
+        const hs = p.hop / p.sr;
+        return p.notes.map((n) => ({ t0: clipStart + n.start * hs, t1: clipStart + n.end * hs, midi: n.center }));
+    }
+    // The same, but as SUNG (before any note is moved): two takes sung in the same key keep their intervals when the melody is moved as a whole
+    function rawSpans(V, clipStart) {
+        if (!V || V.quiet) return [];
+        if (V.notePlan && V.notePlan.notes) return V.notePlan.notes.map((n) => ({ t0: clipStart + n.t0, t1: clipStart + n.t1, midi: n.from }));
+        return noteSpans(V, clipStart);
+    }
+    // How does a take sit against the lead? (consonant = unison, a third, a fourth, a fifth, a sixth or the octave)
+    function againstLead(mine, lead) {
+        let overlap = 0, cons = 0, mineTot = 0, leadTot = 0;
+        lead.forEach((L) => { leadTot += L.t1 - L.t0; });
+        mine.forEach((m) => {
+            mineTot += m.t1 - m.t0;
+            lead.forEach((L) => {
+                const o = Math.min(m.t1, L.t1) - Math.max(m.t0, L.t0);
+                if (o > 0.04) { overlap += o; const iv = ((Math.round(m.midi - L.midi) % 12) + 12) % 12; if (iv === 0 || iv === 3 || iv === 4 || iv === 5 || iv === 7 || iv === 8 || iv === 9) cons += o; }
+            });
+        });
+        return { overlap, mineTot, leadTot, share: mineTot ? overlap / mineTot : 0, consonance: overlap ? cons / overlap : 0, coverage: leadTot ? Math.min(1, overlap / leadTot) : 0 };
+    }
+    const sliceCh = (chans, sr, a, b) => { const i0 = Math.max(0, Math.round(a * sr)), i1 = Math.min(chans[0].length, Math.round(b * sr)); return chans.map((c) => c.subarray(i0, i1)); };
+
+    // opts: style, flavors, autoFlavors, intensity, voiceOverride, onProgress(laneName), and (v2.26.2)
+    //   onStep({ label, frac })  the step the plan is on and how far along it is (0..1, never goes backwards)
+    //   signal                   an AbortSignal: when it fires, the planning stops and rejects with an error whose .cancelled is true
+    //   parallel                 listen to this many takes at once (default: what the engine workers and the memory allow)
     async function planProject(lanes, beatBuf, opts) {
         opts = opts || {};
+        const sig = opts.signal;
+        // progress: every piece of listening is worth its seconds of audio (a rough but steady yardstick); more work found later only slows the bar
+        const prog = { total: 0, done: 0, top: 0 };
+        const say = (label) => { if (!opts.onStep) return; const f = prog.total > 0 ? Math.min(0.99, prog.done / prog.total) : 0; prog.top = Math.max(prog.top, f); opts.onStep({ label, frac: prog.top }); };
+        say("Listening to the beat…");
         const beat = (await analyzeBeat(beatBuf)) || { bpm: null, key: null, sections: [], busy: 0.5, mood: "" };
+        stopIf(sig);
         const out = { beat, vibe: beat.mood ? describeBeat(beat) : "", lanes: [] };
+        const POL = root.VLAutoPolicy, keyExact = beat.source && (beat.source.key === "Beat Lab" || beat.source.key === "set by you") ? 1 : 0;
+        const tick = (n) => { if (opts.onProgress) opts.onProgress(n); };
+        const W = { listen: 1, harm: 0.35, part: 0.9, decide: 0.03 };
+
+        // ---- 1. listen to every take once, on its own (where would its notes go, what is it, which parts sound different)
+        //         (the takes are independent, so several are listened to at the same time; the order of `items` stays the order of the lanes)
+        const jobs = [];
         for (const lane of lanes) {
             for (const clip of lane.clips) {
                 if (!clip.buffer) continue;
                 if (lane.mixLevel === "mute" || lane.muted) continue;
-                const chans = []; for (let c = 0; c < clip.buffer.numberOfChannels; c++) chans.push(clip.buffer.getChannelData(c));
-                const r = await analyzeClip(chans, clip.buffer.sampleRate, { type: lane.type, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: beat.source && (beat.source.key === "Beat Lab" || beat.source.key === "set by you") ? 1 : 0 });
-                // line by line (phrasebrain.js): which lines are rapped, which are sung (the extras below use it)
-                let lineInfo = null;
-                try { if (window.PhraseBrain && r.pitch && r.pitch.notes && r.key) lineInfo = window.PhraseBrain.analyze({ notes: r.pitch.notes, hopSec: r.pitch.hop / r.pitch.sr, key: { rootPc: r.key.rootPc, scale: r.key.scale }, refCents: r.key.refCents || 0, totalSec: clip.duration }); } catch (e) { lineInfo = null; }
-                let flv = opts.flavors || {}; const af = opts.autoFlavors && lane.type === "main" ? autoFlavors(beat, r.prof) : null;
-                if (af) { flv = af.flavors; r.findings.push({ ok: true, text: "Extras chosen by Autopilot: " + af.why.join(" ") }); }
-                if (lineInfo && lineInfo.summary.lines) {
-                    // notes that are outside the plain key on purpose are not "drift": the old whole-key finding would call them wrong
-                    if (lineInfo.summary.changedKey) { const ix = r.findings.findIndex((f) => f && /drifts more than a quarter-tone/.test(f.text || "")); if (ix >= 0) r.findings.splice(ix, 1); }
-                    r.findings.push({ ok: true, text: "Listened line by line: " + lineInfo.summary.lines + " lines" + (lineInfo.summary.rapped ? ", " + lineInfo.summary.rapped + " rapped (left as performed)" : "") + (lineInfo.summary.changedKey ? ", " + lineInfo.summary.changedKey + " use notes outside the plain key on purpose, which are kept" : ", all inside the key") + "." });
-                }
-                if (root.VLAutoPolicy) root.VLAutoPolicy.respectHandWork(r.chain, r.findings, clip);     // hand tools stay yours; hand-fixed notes are not tuned again
-                const extra = r.meas ? flavourZones(r.meas, flv, beat, clip.start, clip.duration, lane.type, opts.intensity, { prof: r.prof, key: r.key, lines: lineInfo ? lineInfo.phrases : null }) : [];
-                out.lanes.push({ laneId: lane.id, clipId: clip.id, laneName: lane.name, laneType: lane.type, clipName: clip.name, findings: r.findings, chain: r.chain, extra, meas: r.meas, vocal: r.prof ? r.prof.label : "", skippedCrowd: !!extra.skippedCrowd, skippedHarmony: !!extra.skippedHarmony, skippedResonance: extra.skippedResonance || "" });
-                if (opts.onProgress) opts.onProgress(lane.name);
+                jobs.push({ lane, clip });
             }
         }
+        const longest = jobs.reduce((m, j) => Math.max(m, j.clip.buffer.duration), 0);
+        const limit = parallelFor(longest, opts.parallel);
+        jobs.forEach((j) => { prog.total += j.clip.buffer.duration * (W.listen + W.decide); });
+        let listened = 0;
+        const items = await pmap(jobs, limit, async (j) => {
+            const { lane, clip } = j;
+            const chans = []; for (let c = 0; c < clip.buffer.numberOfChannels; c++) chans.push(clip.buffer.getChannelData(c));
+            const sr = clip.buffer.sampleRate, hand = POL ? POL.handPitched(clip) : false;
+            say("Listening to " + lane.name + (jobs.length > 1 ? " (" + (listened + 1) + " of " + jobs.length + ")" : "") + "…");
+            const V = await listen(chans, sr, { type: lane.type, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, handPitched: hand, signal: sig });
+            listened++; prog.done += clip.buffer.duration * W.listen;
+            tick(lane.name); say("Listened to " + lane.name + " (" + listened + " of " + jobs.length + ")");
+            return { lane, clip, chans, sr, V, hand };
+        }, sig);
+
+        // ---- 2. the lead: its final notes, in song time (a harmony is fitted to these)
+        const leads = items.filter((it) => it.lane.type === "main" && !it.V.quiet);
+        const lead = [], leadRaw = []; leads.forEach((it) => { noteSpans(it.V, it.clip.start).forEach((n) => lead.push(n)); rawSpans(it.V, it.clip.start).forEach((n) => leadRaw.push(n)); });
+        const leadMid = lead.length ? median(lead.map((n) => n.midi)) : null;
+        const leadPlan = leads.map((it) => it.V.notePlan).filter(Boolean);
+        const leadShift = leadPlan.length ? (leadPlan.slice().sort((a, b) => Math.abs(b.shift || 0) - Math.abs(a.shift || 0))[0].shift || 0) : null;
+
+        // ---- 3. who is a backing harmony: a Harmony lane, or a take under the lead that sings along with it in pleasant intervals
+        const harmLanes = [];
+        items.forEach((it) => {
+            const V = it.V; if (V.quiet || it.lane.type === "main") return;
+            let yes = it.lane.type === "harmony";
+            if (!yes && leadRaw.length && V.prof && V.prof.delivery !== "rapped") {
+                const rel = againstLead(rawSpans(V, it.clip.start), leadRaw);
+                yes = rel.mineTot >= 1.5 && rel.share >= 0.5 && rel.consonance >= 0.6;
+                if (yes) it.detected = "Sings along under the lead for " + Math.round(rel.share * 100) + "% of its time, and " + Math.round(rel.consonance * 100) + "% of that is in pleasant intervals with the lead, so it is treated as a backing harmony.";
+            }
+            if (!yes) return;
+            it.role = "harmony";
+            if (harmLanes.indexOf(it.lane.id) < 0) harmLanes.push(it.lane.id);
+        });
+        // a harmony is planned again WITH the lead: the same key move as the lead, and every note a pleasant interval from it
+        const harmItems = items.filter((it) => it.role === "harmony");
+        harmItems.forEach((it) => {
+            const V = it.V;
+            V.role = "harmony";
+            V.hv = { leadMedian: leadMid, count: harmLanes.length, index: harmLanes.indexOf(it.lane.id), coverage: 0 };
+            if (lead.length) { const rel = againstLead(noteSpans(V, it.clip.start), lead); V.hv.coverage = rel.coverage; }
+        });
+        harmItems.forEach((it) => { if (!it.hand) prog.total += it.clip.buffer.duration * W.harm; });
+        let replanned = 0;
+        await pmap(harmItems, limit, async (it) => {
+            if (!it.hand) {
+                say("Fitting " + it.lane.name + " to the lead…");
+                const leadHere = lead.map((n) => ({ t0: n.t0 - it.clip.start, t1: n.t1 - it.clip.start, midi: n.midi })).filter((n) => n.t1 > 0);
+                await planNotesFor(it.V, { lead: leadHere.length ? leadHere : undefined, transpose: leadShift != null ? leadShift : undefined, signal: sig });
+                prog.done += it.clip.buffer.duration * W.harm;
+            }
+            replanned++; tick(it.lane.name); say("Fitted " + it.lane.name + " to the lead (" + replanned + " of " + harmItems.length + ")");
+        }, sig);
+        // where recorded harmonies sing, the generated VL Harmony layer is not added on top of them
+        const harmSpans = []; items.forEach((it) => { if (it.role === "harmony" && !it.V.quiet) noteSpans(it.V, it.clip.start).forEach((n) => harmSpans.push(n)); });
+        const covered = (a, b) => { let o = 0; harmSpans.forEach((h) => { o += Math.max(0, Math.min(b, h.t1) - Math.max(a, h.t0)); }); return b > a ? o / (b - a) : 0; };
+
+        // ---- 4. decide, clip by clip (and part by part, when a take has parts that sound different)
+        // A take with parts that sound different is cut at the quiet points and each piece is listened to on its own. Those pieces are
+        // independent of each other and of the decisions below, so they are all listened to first, side by side.
+        const partsOf = (it) => { const pas = it.V.passages; return !it.V.quiet && pas && pas.ok && !pas.wholeKind && !it.role && pas.parts && pas.parts.length > 1 ? pas.parts : null; };
+        const partJobs = [];
+        items.forEach((it) => { const parts = partsOf(it); if (parts) parts.forEach((part) => partJobs.push({ it, part })); });
+        partJobs.forEach((j) => { prog.total += (j.part.end - j.part.start) * W.part; });
+        const partV = new Map(); let partsDone = 0;
+        await pmap(partJobs, limit, async (j) => {
+            const { it, part } = j, { lane, chans, sr, V } = it, pas = V.passages;
+            say("Listening to the parts of " + lane.name + " that sound different…");
+            const pc = sliceCh(chans, sr, part.start, part.end);
+            const info = { kind: part.kind, db: part.passage ? part.passage.db : pas.baseline && pas.baseline.db, baselineDb: pas.baseline ? pas.baseline.db : null };
+            const shift = V.notePlan ? V.notePlan.shift || 0 : undefined;
+            const Vp = await listen(pc, sr, { type: lane.type, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, noPassages: true, partKind: part.kind, partInfo: info, transpose: shift, handPitched: it.hand, signal: sig });
+            partV.set(part, Vp); partsDone++; prog.done += (part.end - part.start) * W.part;
+            say("Listened to " + partsDone + " of " + partJobs.length + " parts");
+        }, sig);
+        say("Deciding what each take needs…");
+        for (const it of items) {
+            if (root.VLYield) await root.VLYield();
+            stopIf(sig);
+            prog.done += it.clip.buffer.duration * W.decide;
+            const { lane, clip, chans, sr, V } = it;
+            const ctx = { type: lane.type, style: opts.style };
+            const entry = { laneId: lane.id, clipId: clip.id, laneName: lane.name, laneType: lane.type, clipName: clip.name, role: it.role || null };
+            const finish = (r, p) => {
+                // line by line (phrasebrain.js): which lines are rapped, which are sung (the extras below use it)
+                const li = p.V.lineInfo;
+                if (li && li.summary.lines) {
+                    // (a melody that was moved into the beat's key as a whole was read in the key it was SUNG in, so its "outside the key" notes say nothing)
+                    const moved = p.V.notePlan && p.V.notePlan.shift;
+                    if (li.summary.changedKey && !moved) { const ix = r.findings.findIndex((f) => f && /drifts more than a quarter-tone/.test(f.text || "")); if (ix >= 0) r.findings.splice(ix, 1); }
+                    r.findings.push({ ok: true, text: "Listened line by line: " + li.summary.lines + " lines" + (li.summary.rapped ? ", " + li.summary.rapped + " rapped (left as performed)" : "") + (moved ? "." : li.summary.changedKey ? ", " + li.summary.changedKey + " use notes outside the plain key on purpose, which are kept." : ", all inside the key.") });
+                }
+                if (POL) POL.respectHandWork(r.chain, r.findings, clip);        // your own hand work stays yours; hand-fixed notes are not tuned again
+                return li;
+            };
+            const flv = (r) => { let f = opts.flavors || {}; const af = opts.autoFlavors && lane.type === "main" && !it.role ? autoFlavors(beat, r.prof) : null; if (af) { f = af.flavors; r.findings.push({ ok: true, text: "Extras chosen by Autopilot: " + af.why.join(" ") }); } return f; };
+            const zonesFor = (r, p, f, start, dur, li) => {
+                if (!r.meas || it.role === "harmony") return [];
+                const z = flavourZones(r.meas, f, beat, start, dur, lane.type, opts.intensity, { prof: r.prof, key: r.key, lines: li ? li.phrases : null });
+                for (let k = z.length - 1; k >= 0; k--) if (z[k].chain[0] && z[k].chain[0].type === "harmony" && covered(start + z[k].start, start + z[k].end) >= 0.5) { z.splice(k, 1); z.harmonyCovered = true; }
+                return z;
+            };
+            const pas = V.passages;
+            const wholeKind = !V.quiet && pas && pas.ok && pas.wholeKind && !it.role ? pas.wholeKind : null;
+            const parts = partsOf(it);
+
+            if (parts) {
+                // one clip, several treatments: cut at the quiet points, listen to each piece on its own, treat each for what it is
+                entry.parts = []; entry.findings = []; entry.chain = []; entry.extra = [];
+                entry.findings.push({ ok: false, text: "Parts of this take sound different: " + parts.filter((x) => x.kind !== "normal").map((x) => x.kind + " (" + x.start.toFixed(1) + "–" + x.end.toFixed(1) + " s)").join(", ") + ". The tuning, the effects and the level that suit the rest would sound wrong on them, so each part is treated on its own." });
+                for (const part of parts) {
+                    const Vp = partV.get(part);
+                    const rp = produce(Vp, ctx), li = finish(rp, { V: Vp });
+                    const f = part.kind === "normal" || part.kind === "belt" ? flv(rp) : {};
+                    const extra = zonesFor(rp, Vp, f, clip.start + part.start, part.end - part.start, li);
+                    entry.parts.push({ start: part.start, end: part.end, kind: part.kind, label: part.kind === "normal" ? "Normal singing" : part.kind === "hum" ? (part.passage && part.passage.intro ? "Hum in the intro" : "Hum") : part.kind === "belt" ? "Belted part" : part.kind === "falsetto" ? "Falsetto part" : "Whispered part", findings: rp.findings, chain: rp.chain, extra, meas: rp.meas, humPart: part.kind === "hum", notePlan: Vp.notePlan ? { drawn: Vp.notePlan.drawn, total: Vp.notePlan.total, shift: Vp.notePlan.shift } : null });
+                    tick(lane.name);
+                }
+                const first = entry.parts.find((x) => x.meas) || {};
+                entry.meas = first.meas; entry.vocal = V.prof ? V.prof.label : "";
+                entry.skippedCrowd = false; entry.skippedHarmony = false; entry.skippedResonance = "";
+                out.lanes.push(entry); continue;
+            }
+
+            if (wholeKind) { V.partKind = wholeKind; V.partInfo = { kind: wholeKind, db: null, baselineDb: null }; entry.humPart = wholeKind === "hum"; }
+            const r = produce(V, ctx);
+            if (wholeKind) r.findings.unshift({ ok: false, text: "The whole take is " + (wholeKind === "hum" ? "humming" : wholeKind) + ", so it is treated as that, not as a verse." });
+            const li = V.quiet ? null : finish(r, { V });
+            if (it.detected) r.findings.unshift({ ok: true, text: it.detected });
+            const f = flv(r);
+            const extra = zonesFor(r, { V }, f, clip.start, clip.duration, li);
+            if (it.role === "harmony") { entry.levelRel = r.levelRel; entry.levelWhy = r.levelWhy; entry.stereo = r.stereo; entry.hv = V.hv; }
+            Object.assign(entry, { findings: r.findings, chain: r.chain, extra, meas: r.meas, vocal: r.prof ? r.prof.label : "", skippedCrowd: !!extra.skippedCrowd, skippedHarmony: !!extra.skippedHarmony, harmonyCovered: !!extra.harmonyCovered, skippedResonance: extra.skippedResonance || "", notePlan: V.notePlan ? { drawn: V.notePlan.drawn, total: V.notePlan.total, shift: V.notePlan.shift, before: V.notePlan.before.within25Pct, after: V.notePlan.after.within25Pct } : null });
+            out.lanes.push(entry);
+            tick(lane.name);
+        }
+        // one level per harmony lane (the mix sets a lane's level, not a clip's): the average of what its clips asked for
+        const byLane = {};
+        out.lanes.forEach((e) => { if (e.role === "harmony" && e.levelRel != null) (byLane[e.laneId] = byLane[e.laneId] || []).push(e); });
+        Object.keys(byLane).forEach((id) => { const a = byLane[id], v = Math.round(a.reduce((x, e) => x + e.levelRel, 0) / a.length * 2) / 2; a.forEach((e) => { e.levelRel = v; }); });
         return out;
     }
 
-    root.VLBrain = { vibeOf, genreOf, analyzeBeat, measureVocal, analyzeClip, planProject, parseKey, keyFromNotes, profileVocal, decide, flavourZones, autoFlavors, bandProfile, GENRE, describeBeat };
+    root.VLBrain = { vibeOf, genreOf, analyzeBeat, measureVocal, measureVocalAsync, pmap, parallelFor, analyzeClip, listen, produce, planProject, harmonyLevelDb, parseKey, keyFromNotes, profileVocal, decide, flavourZones, autoFlavors, bandProfile, GENRE, describeBeat };
 })(typeof window !== "undefined" ? window : globalThis);

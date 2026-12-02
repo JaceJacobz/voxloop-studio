@@ -34,7 +34,7 @@ function render(plan, o) {
       phase += f0 / sr; if (phase >= 1) phase -= 1;
       // glottal-ish pulse: smooth asymmetric pulse train
       let g = phase < 0.4 ? Math.sin(Math.PI * phase / 0.4) ** 2 : 0; g = g - 0.2;
-      lp += 0.35 * (g - lp);
+      lp += (o.lpk || 0.35) * (g - lp);                 // o.lpk: 0.35 = soft source (default), near 1 = bright source rich in harmonies
       let x = lp + breath * (rnd() * 2 - 1);
       for (let k = 0; k < co.length; k++) { const v = co[k][2] * x + co[k][0] * s[k][0] + co[k][1] * s[k][1]; s[k][1] = s[k][0]; s[k][0] = v; x = v; }
       const env = Math.min(1, i / (0.02 * sr), (n - i) / (0.03 * sr));

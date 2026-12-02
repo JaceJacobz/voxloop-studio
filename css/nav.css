@@ -122,6 +122,11 @@
 /* progress bar for heavy work */
 .vl-progress { position: fixed; left: 0; right: 0; top: 0; z-index: 1300; padding-top: env(safe-area-inset-top, 0px); pointer-events: none; opacity: 0; transform: translateY(-100%); transition: opacity .15s, transform .2s; }
 .vl-progress.is-on { opacity: 1; transform: none; }
+.vl-progress-row { display: flex; align-items: center; gap: 8px; margin: 8px 12px 6px; max-width: 100%; }
+.vl-progress-row .vl-progress-label { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl-progress-cancel { pointer-events: auto; flex: none; min-height: 44px; min-width: 64px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line-strong); background: #2d2840; color: var(--text); font: 700 13px/1 var(--font); box-shadow: 0 6px 18px rgba(0,0,0,.4); cursor: pointer; }
+.vl-progress-cancel:disabled { opacity: .6; }
+.vl-progress-cancel:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
 .vl-progress-label { display: inline-block; margin: 8px 12px 6px; padding: 5px 12px; border-radius: 999px; background: #2d2840; border: 1px solid var(--line-strong); color: var(--text); font: 600 12.5px/1.2 var(--font); box-shadow: 0 6px 18px rgba(0,0,0,.4); }
 .vl-progress-track { height: 3px; background: rgba(255,255,255,.1); }
 .vl-progress-track i { display: block; height: 100%; width: 4%; background: var(--accent-hi); transition: width .15s linear; }

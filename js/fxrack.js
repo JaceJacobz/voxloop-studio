@@ -420,18 +420,7 @@
         const nb = ctx.createBuffer(nch, newLen, sr);
         for (let c = 0; c < nch; c++) nb.getChannelData(c).set(buf.getChannelData(Math.min(c, buf.numberOfChannels - 1)));
         const fade = Math.max(2, Math.round(0.006 * sr));
-        for (let c = 0; c < nch; c++) {
-            const oc = out[Math.min(c, out.length - 1)], rc = nb.getChannelData(c);
-            for (let i = 0; i < outLen; i++) {
-                const idx = s0 + i;
-                if (i < segLen) {
-                    let w = 1;
-                    if (s0 > 0 && i < fade) w = i / fade;
-                    else if (i > segLen - fade && s0 + segLen < n0) w = (segLen - i) / fade;
-                    rc[idx] = rc[idx] * (1 - w) + oc[i] * w;
-                } else rc[idx] += oc[i];
-            }
-        }
+        for (let c = 0; c < nch; c++) Fx.util.mixInto(nb.getChannelData(c), out[Math.min(c, out.length - 1)], s0, segLen, outLen, n0, fade);
         clip.fxHistory = clip.fxHistory || [];
         if (!clip.original) clip.original = { buffer: buf, duration: clip.duration };
         clip.fxHistory.push({ buffer: buf, duration: clip.duration, log: (clip.fxLog || []).length });
@@ -456,7 +445,7 @@
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
             const r = await Fx.runChain(seg.channels, seg.sr, st.chain, env());
             // a chain that carries the Pitch editor is the person's own note work: mark it, so Autopilot does not tune over it later
-            const hand = st.chain.filter((p) => !p.bypass && window.VLAutoPolicy && window.VLAutoPolicy.isHand(p.type)).map((p) => p.type);
+            const hand = st.chain.filter((p) => !p.bypass && window.VLAutoPolicy && window.VLAutoPolicy.isHandItem(p)).map((p) => p.type);       // Autopilot's own note drawing (by:"autopilot") is not hand work
             bake(f.clip, seg.s0, seg.s1 - seg.s0, r.channels, seg.sr, chainText(st.chain, f.clip.start + st.sel.start, f.clip.start + st.sel.end), hand.length ? { hand } : null);
             st.chain = []; st.out = null; st.pitch = null; st.heard = null;
             refreshDaw(); afterRender(); renderAll();
@@ -489,8 +478,8 @@
         try {
             const bi = await ensureBeatInfo();
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
-            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0 });
             const POL = window.VLAutoPolicy;
+            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
             if (POL) POL.respectHandWork(r.chain, r.findings, f.clip);            // never a hand tool; no tuning over notes fixed by hand
             st.heard = r.findings; st.chain = POL ? POL.keepHand(st.chain, r.chain) : r.chain; st.cache = [];     // a hand tool already on the chain stays as it is
             st.tab = "chain"; renderAll(); schedule();
@@ -507,6 +496,7 @@
         // Autopilot only decides the plugins its policy says it decides (autopolicy.js). A hand tool (the Pitch editor) or an extra that is
         // placed on part of a clip (doubler, delay, crowd...) is left exactly as it is, instead of being switched off with "not needed".
         const POL = window.VLAutoPolicy, pm = POL ? POL.modeOf(pl.type) : "chain", pname = Fx.P[pl.type].name;
+        if (POL && POL.isHandItem(pl) && pm === "chain") { status(pname + " holds your own note moves. Autopilot leaves them exactly as you set them."); return; }
         if (pm !== "chain") {
             const e = POL && POL.entry(pl.type);
             status(pm === "extra" ? pname + " is an extra. Auto-produce places it " + (e ? e.where : "where it suits the song") + ". Here you set it by hand."
@@ -519,10 +509,10 @@
         try {
             const bi = await ensureBeatInfo();
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
-            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0 });
+            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
             const hit = r.chain.find((c) => c.type === pl.type);
             const keepMoves = pl.params.moves;
-            if (hit) { pl.params = Object.assign({}, hit.params); if (keepMoves) pl.params.moves = keepMoves; pl.reason = hit.reason || "Set by Auto from this audio."; pl.bypass = false; status("Auto set " + Fx.P[pl.type].name + " from this audio."); }
+            if (hit) { pl.params = Object.assign({}, hit.params); if (keepMoves && !hit.params.moves) pl.params.moves = keepMoves; if (hit.by) pl.by = hit.by; pl.reason = hit.reason || "Set by Auto from this audio."; pl.bypass = false; status("Auto set " + Fx.P[pl.type].name + " from this audio."); }
             else { pl.bypass = true; pl.reason = "Auto: this audio does not need it, so it is switched off."; status(Fx.P[pl.type].name + " is not needed here, so Auto switched it off."); }
             st.cache = []; renderChain(); schedule();
         } catch (e) { console.warn(e); status("Could not analyse: " + (e.message || e)); }
@@ -576,10 +566,10 @@
             '<div class="fx-pitch-wrap" id="fx-pitch-wrap"><canvas id="fx-pitch" aria-label="Pitch blobs. Drag a note up or down."></canvas><div class="fx-pitch-tip" id="fx-pitch-tip" hidden></div></div>' +
             '<p class="fx-tip">Drag a blob up or down to move that note. Double-tap a blob to snap it to the key. ' + (env().key ? "Key: " + esc(st.beatInfo.key.label) + "." : "No beat key known yet, so notes snap to the nearest semitone.") + "</p>";
         $$("#fx-snap [data-snap]").forEach((b) => { b.classList.toggle("is-on", b.dataset.snap === st.snap); b.addEventListener("click", () => { st.snap = b.dataset.snap; renderPitch(); }); });
-        $("#fx-var").addEventListener("input", (e) => { const p = pitchItem(true); p.params.variation = +e.target.value; $("#fx-var-o").textContent = e.target.value + "%"; drawPitch(P); schedule(); });
-        $("#fx-resetnotes").addEventListener("click", () => { const p = pitchItem(false); if (p) { p.params.moves = {}; p.params.variation = 100; } st.cache = []; renderPitch(); schedule(); });
+        $("#fx-var").addEventListener("input", (e) => { const p = pitchItem(true); delete p.by; p.params.variation = +e.target.value; $("#fx-var-o").textContent = e.target.value + "%"; drawPitch(P); schedule(); });
+        $("#fx-resetnotes").addEventListener("click", () => { const p = pitchItem(false); if (p) { delete p.by; p.params.moves = {}; p.params.variation = 100; } st.cache = []; renderPitch(); schedule(); });
         $("#fx-snapall").addEventListener("click", () => {
-            const p = pitchItem(true), E = tuneEng(), k = env().key;
+            const p = pitchItem(true), E = tuneEng(), k = env().key; delete p.by;
             P.notes.forEach((n) => { const t = snapTarget(n.center, k, E, "scale"); p.params.moves[n.start] = t - n.center; });
             st.cache = []; drawPitch(P); schedule();
         });
@@ -682,6 +672,7 @@
             if (!PV.drag || e.pointerId !== PV.drag.id) return;
             const d = PV.drag; PV.drag = null; cv.style.touchAction = "pan-x";
             const it = pitchItem(true);
+            if (Math.abs(d.move - d.move0) > 0.001) delete it.by;                  // you moved a note: this is your work now, Autopilot will not change it
             if (Math.abs(d.move) < 0.001) delete it.params.moves[d.n.start]; else it.params.moves[d.n.start] = d.move;
             st.cache = []; drawPitch(P); schedule();
         };
@@ -690,6 +681,7 @@
         cv.addEventListener("dblclick", (e) => {
             const b = hit(pos(e)); if (!b) return;
             const it = pitchItem(true), t = snapTarget(b.n.center, env().key, E, st.snap === "free" ? "semitone" : st.snap);
+            delete it.by;
             const mv = t - b.n.center; if (Math.abs(mv) < 0.001) delete it.params.moves[b.n.start]; else it.params.moves[b.n.start] = mv;
             st.cache = []; drawPitch(P); schedule();
         });
@@ -702,7 +694,7 @@
         if (!POL) return "";
         const label = { chain: "decided for the whole clip", extra: "placed on part of a clip", hand: "your hand tool", unknown: "hand tool (Autopilot does not know it yet)" };
         const rows = POL.describe(Fx.ORDER, (id) => Fx.P[id].name).map((r) =>
-            "<li><b>" + esc(r.name) + "</b> <small>" + esc(label[r.mode] || label.unknown) + (r.byDefault ? "; chosen by itself: " + esc(r.byDefault) : "") + "</small><br>" +
+            "<li><b>" + esc(r.name) + "</b> <small>" + esc(label[r.mode] || label.unknown) + (r.handGuard ? "; your own moves are never changed" : "") + (r.byDefault ? "; chosen by itself: " + esc(r.byDefault) : "") + "</small><br>" +
             (r.where ? "<span>Where: " + esc(r.where) + ".</span> " : "") + (r.use ? "<span>Used when: " + esc(r.use) + ".</span> " : "") + (r.never ? "<span>Left alone when: " + esc(r.never) + ".</span>" : "") + "</li>").join("");
         return '<details class="fx-flav fx-policy"><summary>What Autopilot does with each plugin</summary><ul class="fx-policy-list">' + rows + "</ul></details>";
     }
@@ -735,24 +727,55 @@
             else { if (k === "sung" || k === "rapped") v.delivery = v.delivery === k ? "auto" : k; else v.range = v.range === k ? "auto" : k; st.voice = (v.delivery && v.delivery !== "auto") || (v.range && v.range !== "auto") ? v : null; }
             $$("#fx-voice button", body).forEach((x) => { const c = x.dataset.vc; x.classList.toggle("is-on", c === "auto" ? !st.voice : !!st.voice && (st.voice.delivery === c || st.voice.range === c)); });
         }));
-        $("#fx-listen").addEventListener("click", makePlan);
+        $("#fx-listen").addEventListener("click", () => makePlan());
         if (st.plan) renderPlan();
     }
 
-    async function makePlan() {
+    // One progress bar and one Cancel for a piece of heavy work (v2.26.2). `lo`..`hi` is the part of the bar this step fills, so Autopilot's
+    // "listen" and "apply" fill one bar between them. The bar only appears when there is a real amount of audio to work through.
+    function newJob(title, long) {
+        const ctl = typeof AbortController !== "undefined" ? new AbortController() : { signal: { aborted: false, addEventListener() {}, removeEventListener() {} }, abort() { this.signal.aborted = true; } };
+        const bar = long && window.VLProgress ? window.VLProgress.start(title, { onCancel: () => ctl.abort() }) : null;
+        return { signal: ctl.signal, abort: () => ctl.abort(), lo: 0, hi: 1, set(frac, text) { if (bar) bar.set(frac, text); }, done() { if (bar) bar.done(); } };
+    }
+    const longSec = () => (window.VL_LONG_SEC != null ? window.VL_LONG_SEC : 20);   // under this much audio there is nothing to wait for, so no bar
+    const secondsOf = (list) => list.reduce((t, l) => t + l.clips.reduce((u, c) => u + (c.buffer ? c.buffer.duration : 0), 0), 0);
+
+    // ext: when Autopilot drives, it hands over its job so one bar covers listening AND producing
+    async function makePlan(ext) {
         if (!window.VLBrain) { status("fxbrain.js is not loaded"); return; }
         const withClips = lanes().filter((l) => l.clips.some((c) => c.buffer));
         if (!withClips.length) { $("#fx-plan").innerHTML = '<div class="fx-empty">Record or import a vocal first, then I can listen to it.</div>'; return; }
         const busy = $("#fx-plan-busy"); busy.hidden = false; busy.textContent = "Listening to the beat…";
         $("#fx-listen").disabled = true;
+        const job = ext || newJob("Listening to the beat…", secondsOf(withClips) > longSec()), lo = job.lo, hi = job.hi;
+        let cancelled = false;
         try {
-            const plan = await window.VLBrain.planProject(withClips, beat().buffer, { style: st.planStyle, flavors: st.flavors, autoFlavors: st.apRun, intensity: st.intensity, voiceOverride: st.voice, onProgress: (n) => { busy.textContent = "Listening to " + n + "…"; } });
+            const plan = await window.VLBrain.planProject(withClips, beat().buffer, {
+                style: st.planStyle, flavors: st.flavors, autoFlavors: st.apRun, intensity: st.intensity, voiceOverride: st.voice, signal: job.signal,
+                onStep: (s) => { busy.textContent = s.label; job.set(lo + s.frac * (hi - lo), s.label); }
+            });
             plan.lanes.forEach((e) => { e.include = true; });
             st.plan = plan; st.beatInfo = plan.beat || st.beatInfo; st.beatFor = beat().buffer;
             updateHeader();
-        } catch (e) { console.warn(e); $("#fx-plan").innerHTML = '<div class="fx-empty">Something went wrong while listening: ' + esc(e.message || e) + "</div>"; }
+        } catch (e) {
+            if (e && e.cancelled) { cancelled = true; st.plan = null; $("#fx-plan").innerHTML = '<div class="fx-empty">Stopped. Nothing was changed.</div>'; status("Stopped. Nothing was changed."); }
+            else { console.warn(e); $("#fx-plan").innerHTML = '<div class="fx-empty">Something went wrong while listening: ' + esc(e.message || e) + "</div>"; }
+        }
+        if (!ext) job.done();
         busy.hidden = true; $("#fx-listen").disabled = false;
+        if (cancelled) return { cancelled: true };
         renderPlan();
+    }
+
+    // one block of the plan: what will be added (and why), and the extras placed on part of it
+    function planBlockHtml(chain, extra, lane, part) {
+        const pa = part == null ? "" : ' data-part="' + part + '"';
+        let h = "";
+        if (chain.length) h += '<div class="fx-doing"><b>I\'ll add:</b> ' + chain.map((c) => '<span class="fx-pill" title="' + esc(c.reason) + '">' + esc(Fx.P[c.type].name) + "</span>").join("") + "</div>" + '<ul class="fx-reasons">' + chain.map((c) => "<li><b>" + esc(Fx.P[c.type].name) + ":</b> " + esc(c.reason) + "</li>").join("") + "</ul>";
+        else h += '<div class="fx-doing"><b>Nothing needed</b>: this one already sounds good.</div>';
+        if (extra.length) h += '<div class="fx-doing"><b>Extras (tap one to hear it):</b> ' + extra.map((z, zi) => '<button type="button" class="fx-pill alt fx-zone" data-lane="' + lane + '"' + pa + ' data-zone="' + zi + '" title="' + esc(z.chain[0].reason) + '">' + esc(z.label) + " @ " + fmtT(z.start) + "</button>").join("") + "</div>" + '<ul class="fx-reasons">' + extra.map((z) => "<li><b>" + esc(z.label) + ":</b> " + esc(z.chain[0].reason) + "</li>").join("") + "</ul>";
+        return h;
     }
 
     function renderPlan() {
@@ -760,71 +783,149 @@
         const b = st.plan.beat || {};
         let html = (st.plan.vibe ? '<div class="fx-vibe"><b>What I hear in the beat:</b> ' + esc(st.plan.vibe) + "</div>" : "") + '<div class="fx-beatline">' + (beat().buffer ? "Beat: <b>" + (b.bpm ? Math.round(b.bpm) + " BPM" : "tempo unknown") + "</b> · <b>" + (b.key ? esc(b.key.label) : "key unknown") + "</b>" + (b.source && b.source.key ? " (" + esc(b.source.key) + ")" : "") + " · " + ((b.sections || []).length ? (b.sections.length + " big section" + (b.sections.length > 1 ? "s" : "")) : "no big sections found") : "No beat loaded, so I judged the vocals on their own.") + "</div>";
         st.plan.lanes.forEach((e, i) => {
-            html += '<div class="fx-lane-plan"><label class="fx-lane-h"><input type="checkbox" data-inc="' + i + '"' + (e.include ? " checked" : "") + '> <strong>' + esc(e.laneName) + "</strong> <small>" + esc(e.clipName) + "</small></label>" +
+            html += '<div class="fx-lane-plan"><label class="fx-lane-h"><input type="checkbox" data-inc="' + i + '"' + (e.include ? " checked" : "") + '> <strong>' + esc(e.laneName) + "</strong> <small>" + esc(e.clipName) + (e.role === "harmony" ? " · backing harmony" : "") + "</small></label>" +
                 (e.vocal ? '<div class="fx-vocalline">I hear: ' + esc(e.vocal) + "</div>" : "") +
+                (e.role === "harmony" && e.levelRel != null ? '<div class="fx-vocalline"><b>Harmony level:</b> ' + Math.abs(e.levelRel) + " dB under the lead. " + esc(e.levelWhy || "") + (e.stereo === "pair" ? " Placed as a left and right pair." : typeof e.stereo === "number" ? " Placed " + Math.abs(e.stereo) + "% " + (e.stereo < 0 ? "left" : "right") + "." : "") + "</div>" : "") +
                 '<ul class="fx-find">' + e.findings.map((f) => '<li class="' + (f.ok ? "ok" : "warn") + '">' + esc(f.text) + "</li>").join("") + "</ul>";
-            if (e.chain.length) html += '<div class="fx-doing"><b>I\'ll add:</b> ' + e.chain.map((c) => '<span class="fx-pill" title="' + esc(c.reason) + '">' + esc(Fx.P[c.type].name) + "</span>").join("") + "</div>" + '<ul class="fx-reasons">' + e.chain.map((c) => "<li><b>" + esc(Fx.P[c.type].name) + ":</b> " + esc(c.reason) + "</li>").join("") + "</ul>";
-            else html += '<div class="fx-doing"><b>Nothing needed</b>: this one already sounds good.</div>';
-            if (e.extra.length) html += '<div class="fx-doing"><b>Extras (tap one to hear it):</b> ' + e.extra.map((z, zi) => '<button type="button" class="fx-pill alt fx-zone" data-lane="' + i + '" data-zone="' + zi + '" title="' + esc(z.chain[0].reason) + '">' + esc(z.label) + " @ " + fmtT(z.start) + "</button>").join("") + "</div>" + '<ul class="fx-reasons">' + e.extra.map((z) => "<li><b>" + esc(z.label) + ":</b> " + esc(z.chain[0].reason) + "</li>").join("") + "</ul>";
-            if (e.skippedResonance) html += '<div class="fx-doing"><b>Resonance skipped:</b> ' + esc(e.skippedResonance.replace(/^Resonance left off: /, "")) + "</div>";
-            if (e.skippedHarmony) html += '<div class="fx-doing"><b>Harmony skipped:</b> it needs a known key and a sung (not rapped) vocal.</div>';
-            if (e.skippedCrowd) html += '<div class="fx-doing"><b>Crowd skipped:</b> it rarely suits this style. Choose "Lots" if you want it anyway.</div>';
-            html += '<button type="button" class="fx-btn fx-ghost" data-open="' + i + '">Open in rack to preview</button></div>';
+            if (e.parts && e.parts.length) {
+                e.parts.forEach((p, pi) => {
+                    html += '<div class="fx-part fx-part-' + esc(p.kind) + '"><div class="fx-part-h"><b>' + esc(p.label) + "</b> <small>" + fmtT(p.start) + "–" + fmtT(p.end) + "</small></div>" +
+                        '<ul class="fx-find">' + p.findings.map((f) => '<li class="' + (f.ok ? "ok" : "warn") + '">' + esc(f.text) + "</li>").join("") + "</ul>" + planBlockHtml(p.chain, p.extra, i, pi) +
+                        '<button type="button" class="fx-btn fx-ghost" data-open="' + i + '" data-part="' + pi + '">Open this part in the rack to preview</button></div>';
+                });
+            } else {
+                html += planBlockHtml(e.chain, e.extra, i, null);
+                if (e.skippedResonance) html += '<div class="fx-doing"><b>Resonance skipped:</b> ' + esc(e.skippedResonance.replace(/^Resonance left off: /, "")) + "</div>";
+                if (e.harmonyCovered) html += '<div class="fx-doing"><b>Generated harmony skipped</b> where you recorded a harmony yourself.</div>';
+                if (e.skippedHarmony) html += '<div class="fx-doing"><b>Harmony skipped:</b> it needs a known key and a sung (not rapped) vocal.</div>';
+                if (e.skippedCrowd) html += '<div class="fx-doing"><b>Crowd skipped:</b> it rarely suits this style. Choose "Lots" if you want it anyway.</div>';
+                html += '<button type="button" class="fx-btn fx-ghost" data-open="' + i + '">Open in rack to preview</button>';
+            }
+            html += "</div>";
         });
         html += '<div class="fx-plan-foot"><button type="button" class="fx-btn fx-apply" id="fx-plan-apply">Apply to checked vocals</button><span class="fx-hint">You can undo each clip afterwards.</span></div>';
         host.innerHTML = html;
         $$("[data-inc]", host).forEach((c) => c.addEventListener("change", () => { st.plan.lanes[+c.dataset.inc].include = c.checked; }));
+        const blockOf = (e, part) => (part == null || !e.parts ? e : e.parts[part]);
         $$("[data-open]", host).forEach((b2) => b2.addEventListener("click", () => {
-            const e = st.plan.lanes[+b2.dataset.open], f = findClip({ laneId: e.laneId, clipId: e.clipId });
+            const e = st.plan.lanes[+b2.dataset.open], blk = blockOf(e, b2.dataset.part == null ? null : +b2.dataset.part), f = findClip({ laneId: e.laneId, clipId: e.clipId });
             if (!f) return;
-            st.chain = clone(e.chain); st.heard = e.findings; st.cache = []; st.tab = "chain";
-            select({ laneId: e.laneId, clipId: e.clipId, start: 0, end: f.clip.duration });
-            schedule();
+            // select first (a new selection clears note moves), then put the plan's chain, with the notes Autopilot drew, in the rack
+            select({ laneId: e.laneId, clipId: e.clipId, start: blk.start != null && e.parts ? blk.start : 0, end: blk.end != null && e.parts ? Math.min(f.clip.duration, blk.end) : f.clip.duration });
+            st.chain = clone(blk.chain); st.heard = blk.findings; st.cache = []; st.tab = "chain";
+            renderAll(); schedule();
         }));
         $$(".fx-zone", host).forEach((b3) => b3.addEventListener("click", () => {
-            const e = st.plan.lanes[+b3.dataset.lane], z = e.extra[+b3.dataset.zone], f = findClip({ laneId: e.laneId, clipId: e.clipId });
+            const e = st.plan.lanes[+b3.dataset.lane], blk = blockOf(e, b3.dataset.part == null ? null : +b3.dataset.part), z = blk.extra[+b3.dataset.zone], f = findClip({ laneId: e.laneId, clipId: e.clipId });
             if (!f || !z) return;
+            const off = e.parts && blk.start != null ? blk.start : 0;
+            select({ laneId: e.laneId, clipId: e.clipId, start: Math.max(0, off + z.start - 0.4), end: Math.min(f.clip.duration, off + z.end + 0.2) });
             st.chain = clone(z.chain); st.heard = null; st.cache = []; st.tab = "chain";
-            select({ laneId: e.laneId, clipId: e.clipId, start: Math.max(0, z.start - 0.4), end: Math.min(f.clip.duration, z.end + 0.2) });
-            schedule();
+            renderAll(); schedule();
             status("Press Preview to hear: " + z.label);
         }));
-        $("#fx-plan-apply").addEventListener("click", applyPlan);
+        $("#fx-plan-apply").addEventListener("click", () => applyPlan());
     }
 
-    async function applyPlan() {
-        const todo = st.plan.lanes.filter((e) => e.include && (e.chain.length || e.extra.length));
+    // ext: when Autopilot drives, it hands over its job (one bar, one Cancel) and the share of the bar this step fills
+    async function applyPlan(ext) {
+        const todo = st.plan.lanes.filter((e) => e.include && (e.chain.length || e.extra.length || (e.parts && e.parts.length) || e.levelRel != null));
         if (!todo.length) { status("Nothing to apply"); return; }
         stopPreview();
         const btn = $("#fx-plan-apply"); btn.disabled = true;
         const busy = $("#fx-plan-busy"); busy.hidden = false;
-        let done = 0;
+        const clipsOf = todo.map((e) => findClip({ laneId: e.laneId, clipId: e.clipId })).filter(Boolean);
+        const totalSec = clipsOf.reduce((t, f) => t + f.clip.duration, 0);
+        const job = ext || newJob("Producing your vocals…", totalSec > longSec()), lo = job.lo, hi = job.hi;
+        const sig = job.signal, B = window.VLBrain;
+        const say = (text) => { busy.textContent = text; job.set(lo + (doneSec / Math.max(1, totalSec)) * (hi - lo), text); };
+        let done = 0, splitInto = 0, doneSec = 0, cancelled = false;
+        const produced = [];                                                             // ids of the takes that are finished (so a stopped run can say which)
         try {
+            const bi = st.beatInfo || {};
+            const runEnv = { bpm: bi.bpm, key: bi.key ? { rootPc: bi.key.rootPc, scale: bi.key.scale, refCents: bi.key.refCents || 0, alsoAllow: bi.key.alsoAllow } : null };
+            // run a chain on a whole clip, then the extras on parts of it (the pieces are baked into the clip, so Undo works).
+            // `abortable`: Cancel may stop the main chain between its plugins; nothing is baked until the chain is finished, so the clip is then untouched.
+            // (Once the main chain is baked, the extras on that clip are finished, so a clip is never left half done.)
+            const produceOne = async (clip, chain, extra, who, abortable) => {
+                if (chain.length) {
+                    const seg = segAudio(clip, 0, clip.duration);
+                    const r = await Fx.runChain(seg.channels, seg.sr, chain, abortable ? Object.assign({}, runEnv, { signal: sig }) : runEnv);
+                    bake(clip, 0, seg.s1, r.channels, seg.sr, "Auto: " + chain.filter((c) => !c.bypass).map((c) => Fx.P[c.type].name).join(" + "));
+                }
+                for (const z of extra) {
+                    say("Adding " + z.label.toLowerCase() + " on " + who + "…");
+                    const seg = segAudio(clip, z.start, z.end);
+                    const r = await Fx.runChain(seg.channels, seg.sr, z.chain, { bpm: bi.bpm, key: null });
+                    bake(clip, seg.s0, seg.s1 - seg.s0, r.channels, seg.sr, "Auto: " + z.label);
+                }
+            };
+            const work = [];
             for (const e of todo) {
                 const f = findClip({ laneId: e.laneId, clipId: e.clipId }); if (!f) continue;
-                busy.textContent = "Processing " + e.laneName + " (" + (done + 1) + "/" + todo.length + ")…";
-                const bi = st.beatInfo || {};
-                if (e.chain.length) {
-                    const seg = segAudio(f.clip, 0, f.clip.duration);
-                    const r = await Fx.runChain(seg.channels, seg.sr, e.chain, { bpm: bi.bpm, key: bi.key ? { rootPc: bi.key.rootPc, scale: bi.key.scale, refCents: bi.key.refCents || 0, alsoAllow: bi.key.alsoAllow } : null });
-                    bake(f.clip, 0, seg.s1, r.channels, seg.sr, "Auto: " + e.chain.map((c) => Fx.P[c.type].name).join(" + "));
+                work.push({ e, f, sec: f.clip.duration });
+            }
+            // 2. produce the takes, several at once where memory allows (each take is its own clip, so they do not touch each other)
+            const biggest = work.reduce((m, w) => Math.max(m, w.sec * Math.max(1, w.f.clip.buffer.numberOfChannels)), 0);
+            const limit = B && B.parallelFor ? B.parallelFor(biggest, window.VL_APPLY_PARALLEL) : 1;
+            const runOne = async (w) => {
+                const { e, f } = w;
+                say("Processing " + e.laneName + " (" + (done + 1) + "/" + work.length + ")…");
+                if (e.parts && e.parts.length) {
+                    // a take with parts that sound different is cut at the quiet points first (quick; this one take only), then each piece is produced
+                    const t0 = f.clip.start, E = window.VLEdit;
+                    const made = E && E.splitAt ? E.splitAt(e.laneId, e.clipId, e.parts.slice(1).map((p) => p.start)) : null;
+                    if (made && made.length) splitInto += made.length - 1;
+                    if (made && made.length) {
+                        for (const c of made) {
+                            const part = e.parts.reduce((best, p) => (Math.abs(p.start - (c.start - t0)) < Math.abs(best.start - (c.start - t0)) ? p : best), e.parts[0]);
+                            say("Processing " + part.label.toLowerCase() + " on " + e.laneName + "…");
+                            await produceOne(c, part.chain, part.extra, e.laneName);
+                            if (part.humPart) c.humPart = true;
+                        }
+                    } else {
+                        // no splitting here: the chains go on the same clip, one part at a time
+                        for (const part of e.parts) {
+                            if (!part.chain.length) continue;
+                            const seg = segAudio(f.clip, part.start, part.end);
+                            const r = await Fx.runChain(seg.channels, seg.sr, part.chain, runEnv);
+                            bake(f.clip, seg.s0, seg.s1 - seg.s0, r.channels, seg.sr, "Auto (" + part.label.toLowerCase() + "): " + part.chain.map((c) => Fx.P[c.type].name).join(" + "));
+                        }
+                    }
+                } else {
+                    await produceOne(f.clip, e.chain, e.extra, e.laneName, true);
+                    if (e.humPart) f.clip.humPart = true;
                 }
-                for (const z of e.extra) {
-                    busy.textContent = "Adding " + z.label.toLowerCase() + " on " + e.laneName + "…";
-                    const seg = segAudio(f.clip, z.start, z.end);
-                    const r = await Fx.runChain(seg.channels, seg.sr, z.chain, { bpm: bi.bpm, key: null });
-                    bake(f.clip, seg.s0, seg.s1 - seg.s0, r.channels, seg.sr, "Auto: " + z.label);
+                // a backing harmony's place in the mix is decided from the beat and the voice (honoured while the lane is on Auto)
+                if (e.role === "harmony" && e.levelRel != null) { f.lane.autoRelDb = e.levelRel; f.lane.autoRelWhy = e.levelWhy || ""; }
+                done++; doneSec += w.sec; produced.push(e.clipId);
+                say("Produced " + e.laneName + " (" + done + "/" + work.length + ")");
+            };
+            const stopIf = () => { if (sig && sig.aborted) { const c = new Error("Cancelled"); c.cancelled = true; throw c; } };
+            const run = B && B.pmap ? () => B.pmap(work, limit, runOne, sig) : async () => { for (const w of work) { stopIf(); await runOne(w); } };
+            try { await run(); }
+            finally {
+                // 3. ride the fader once per lane, after all of its clips are done (it measures the lane's finished audio)
+                if (st.flavors.ride && window.VLAuto) {
+                    const seen = new Set();
+                    for (const w of work) { if (seen.has(w.f.lane)) continue; seen.add(w.f.lane); say("Riding the fader on " + w.e.laneName + "…"); window.VLAuto.ride(w.f.lane); if (window.VLYield) await window.VLYield(); }
                 }
-                if (st.flavors.ride && window.VLAuto) { const lane = f.lane; busy.textContent = "Riding the fader on " + e.laneName + "…"; window.VLAuto.ride(lane); }
-                done++;
             }
             refreshDaw(); afterRender();
-            status("Auto-produce done on " + done + " clip" + (done === 1 ? "" : "s") + ". Select a clip to fine-tune or undo.");
+            status("Auto-produce done on " + done + " clip" + (done === 1 ? "" : "s") + (splitInto ? " (" + splitInto + " cut into parts that sound different)" : "") + ". Select a clip to fine-tune or undo.");
             st.plan = null; st.out = null; st.pitch = null;
             renderAuto();
             $("#fx-plan").innerHTML = '<div class="fx-done">' + VLI("check", 15) + ' Done. Press play to listen. Tap a clip to tweak or undo its effects.</div>';
-        } catch (err) { console.warn(err); status("Auto-produce stopped: " + (err.message || err)); }
+        } catch (err) {
+            if (err && err.cancelled) {
+                cancelled = true; refreshDaw(); afterRender(); st.plan = null; st.out = null; st.pitch = null; renderAuto();
+                const m = "Stopped after " + done + " of " + clipsOf.length + " clip" + (clipsOf.length === 1 ? "" : "s") + ". The rest are as they were; Undo is on each clip.";
+                status(m); $("#fx-plan").innerHTML = '<div class="fx-empty">' + esc(m) + "</div>";
+            } else { console.warn(err); status("Auto-produce stopped: " + (err.message || err)); }
+        }
+        if (!ext) job.done();
         busy.hidden = true; btn.disabled = false;
+        return cancelled ? { cancelled: true, produced } : undefined;
     }
 
     // ------------------------------------------------------------------ Studio autopilot
@@ -842,17 +943,31 @@
         const fresh = lanes().filter((l) => l.clips.some((c) => c.buffer && !apDone.has(c)));
         if (!fresh.length) return false;
         apBusy = true;
-        let ran = false;
+        let ran = false, cancelled = false, produced = [];
+        const marked = [];
+        // (v2.26.2) one bar and one Cancel for the whole run: listening fills the first half, producing the second
+        const job = newJob("Autopilot is listening…", secondsOf(lanes()) > longSec());
         try {
-            fresh.forEach((l) => l.clips.forEach((c) => apDone.add(c)));
+            // (v2.26.0) the whole song is listened to, so a harmony can be fitted to the lead, but a take Autopilot already produced is not produced again
+            const before = new Set(); lanes().forEach((l) => l.clips.forEach((c) => { if (apDone.has(c)) before.add(c.id); }));
+            fresh.forEach((l) => l.clips.forEach((c) => { if (!apDone.has(c)) { apDone.add(c); marked.push(c); } }));
             if (!st.open) openRack("auto");
             st.apRun = true;                                                       // lets the brain choose the extras too
-            await makePlan();
-            if (st.plan) { await applyPlan(); ran = true; }
+            job.lo = 0; job.hi = 0.5;
+            const r1 = await makePlan(job);
+            if (r1 && r1.cancelled) cancelled = true;
+            else if (st.plan) {
+                st.plan.lanes.forEach((e) => { if (before.has(e.clipId)) e.include = false; });
+                job.lo = 0.5; job.hi = 1;
+                const r2 = await applyPlan(job);
+                if (r2 && r2.cancelled) { cancelled = true; produced = r2.produced || []; } else ran = true;
+            }
         } catch (e) { console.warn("Studio autopilot", e); }
+        job.done();
+        if (cancelled) marked.forEach((c) => { if (produced.indexOf(c.id) < 0) apDone.delete(c); });          // stopped by the person: whatever was not produced stays open for the next run
         st.apRun = false;
         apBusy = false;
-        return ran;
+        return cancelled ? "cancelled" : ran;
     }
     window.VLFxRack = { st, select, paint: paintSel, realign: () => { if (st.pv) schedule(); }, openEffects: () => { if (st.sel) select(Object.assign({}, st.sel, { openPanel: true })); }, autoPlugin, autoThis, addPlugin };      // also lets tests drive the rack without pointer gestures
     window.VLStudioAutopilot = { markDone: (c) => apDone.add(c), isDone: (c) => apDone.has(c), runNow: apRunNow, get on() { return apOn(); }, get busy() { return apBusy; }, set: apSet };

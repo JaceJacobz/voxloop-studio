@@ -132,6 +132,8 @@
                                     </div>
             </div>
 
+            <p class="hint beatlab-smoothtip" id="bl-smoothTip" hidden>Hearing cuts or gaps in this preview? <button type="button" id="bl-smoothGo" class="secondary-button small">Smooth listen</button> plays the finished beat without cutting.</p>
+
             <div class="beatlab-loading" id="bl-loading" role="status" aria-live="polite" hidden>
                         <span class="spinner" aria-hidden="true"></span>
                         <span id="bl-loadText">Loading sounds</span>
@@ -405,6 +407,13 @@
                             <span>Check my mix first</span>
                         </label>
                     </div>
+                    <p class="beatlab-export-group">Listen</p>
+                    <button id="bl-smooth" type="button" class="primary-button" title="Render the finished beat, then play it from memory: no cutting">Smooth listen</button>
+                    <div class="smooth-player" id="bl-smoothPlayer" hidden>
+                        <button id="bl-smoothPlay" type="button" class="secondary-button" aria-label="Play or pause the smooth listen">Pause</button>
+                        <input id="bl-smoothSeek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Position in the beat">
+                        <span id="bl-smoothTime" class="songtime">0:00 / 0:00</span>
+                    </div>
                     <p class="beatlab-export-group">Download</p>
                     <button id="bl-export" type="button" class="primary-button">Download full beat (WAV)</button>
                     <button id="bl-stems" type="button" class="secondary-button">Download stems (zip)</button>
@@ -412,6 +421,7 @@
                     <button id="bl-send-pipeline" type="button" class="secondary-button">Send to Pipeline</button>
                     <button id="bl-send-studio" type="button" class="secondary-button">Open in Studio</button>
                 </div>
+                <p class="hint">Smooth listen renders the finished beat first (the same render as the download), then plays it from memory, so nothing is made while you listen: no cutting and no late sounds, even on a slow phone or in a preview. It takes about as long as a download, and it plays the beat as it was when you pressed it.</p>
                 <p class="hint">Stems are four WAV files (drums, percussion, bass, music) of the same length, to open in BandLab or any DAW. "Check my mix first" runs the Mix Doctor before every download or send (about half a minute longer). Download keeps a mix-ready instrumental. Sending loads the beat into Voxloop Studio so you can record, tune, mix and master vocals on top of it.</p>
                 <p id="bl-status" role="status">Ready. Generate a beat, then play or send it onward.</p>
             </section>
@@ -1029,7 +1039,7 @@
                     <input type="checkbox" id="fill-instruments">
                     Fill missing instruments
                 </label>
-                <span class="info-tip"><button type="button" class="info-tip-btn" aria-label="About fill" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7 6.2v3.6M7 4.2h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button><span class="info-tip-panel" role="tooltip">Optional. If the beat feels empty, adds simple supportive layers (kick, hats, bass, pad, piano, strings) locked to the song tempo and key. Mixed under the real beat.</span></span>
+                <span class="info-tip"><button type="button" class="info-tip-btn" aria-label="About fill" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7 6.2v3.6M7 4.2h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button><span class="info-tip-panel" role="tooltip">Listens for what a producer would say the beat is missing (kick, backbeat, top percussion, bass, keys) for its genre, and adds only that, in the genre's own sounds and patterns, locked to the beat's tempo and key. Mixed under the real beat. Autopilot turns this on and only adds when the beat has a real hole; a complete beat is left alone.</span></span>
             </div>
 
             <div class="mix-option">
@@ -1350,6 +1360,7 @@
 <script src="js/icons.js"></script>
 <script src="js/yield.js"></script>
 <script src="js/clicksound.js"></script>
+<script src="js/artifactsave.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/latency.js"></script>
 <script>
@@ -1363,16 +1374,20 @@
 <script src="js/templates.js"></script>
 <script src="js/templates-afro.js"></script>
 <script src="js/samplemap.js"></script>
+<script src="js/packindex.js"></script>
 <script src="js/samplebank.js"></script>
 <script src="js/kitdesign.js"></script>
 <script src="js/instrumentmap.js"></script>
 <script src="js/instrumentbank.js"></script>
 <script src="js/beatgen.js"></script>
 <script src="js/spice.js"></script>
+<script src="js/entrances.js"></script>
 <script src="js/automix-bs.js"></script>
 <script src="js/engine.js"></script>
+<script src="js/soundfit.js"></script>
 <script src="js/producer.js"></script>
 <script src="js/taste.js"></script>
+<script src="js/fillbrain.js"></script>
 <script src="js/templates-trap.js"></script>
 <script src="js/templates-lust.js"></script>
 <script src="js/genrefeel.js"></script>

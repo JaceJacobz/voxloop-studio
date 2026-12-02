@@ -172,21 +172,39 @@
         vibraphone: { off: 8, lo: 53, hi: 86 }, epiano: { off: 4, lo: 48, hi: 84 }, marimba: { off: 6, lo: 48, hi: 92 }, harp: { off: 9, lo: 55, hi: 96 },
         kalimba: { off: 10, lo: 60, hi: 88 }, mbira: { off: 10, lo: 58, hi: 82 }, "guitar-nylon": { off: 4, lo: 50, hi: 80 }, balafon: { off: 7, lo: 61, hi: 86 },
         xylophone: { off: 19, lo: 72, hi: 100 }, glockenspiel: { off: 21, lo: 76, hi: 91 },
-        cello: { off: 0, lo: 43, hi: 72 }, "french-horn": { off: -2, lo: 45, hi: 65 }, harmonium: { off: 0, lo: 45, hi: 74 }, organ: { off: 0, lo: 48, hi: 79 }
+        cello: { off: 0, lo: 43, hi: 72 }, "french-horn": { off: -2, lo: 45, hi: 65 }, harmonium: { off: 0, lo: 45, hi: 74 }, organ: { off: 0, lo: 48, hi: 79 },
+        // (v2.29.0) the rest of the genre lists (soundfit.js): every instrument a genre may use as a lead, a pluck or a pad has a playing range
+        piano: { off: 4, lo: 48, hi: 88 }, "guitar-electric": { off: 5, lo: 52, hi: 84 }, "guitar-acoustic": { off: 4, lo: 50, hi: 80 }, trombone: { off: -2, lo: 43, hi: 70 }
     };
-    // Which recorded instruments each style can bring in as guests (answer = the lines that reply to you, fill = small plucked figures,
-    // sparkle = the chime on a landing note, support = the long soft notes under yours). Only recordings; nothing is synthesized.
+    // Who may play which job. (v2.29.0) Before, every style had a hard-coded list of guests, and the trumpet answered in Afrobeats whatever the
+    // style. Now the genre decides, from the same hard lists the Beat Lab uses (soundfit.js): the lines that answer you are played by the
+    // genre's LEAD instruments, the small fills by its PLUCKS, the chime on a landing note by the bright ones among those plucks, and the long
+    // soft notes by its PADS. So a guest is always a sound the genre would use, never one from outside it. Which of the allowed ones is
+    // heard is then the producer's taste (producerScore: the vibe, the key's mood, the tempo, the style) drawn with the seed, so
+    // "Regenerate" brings other instruments and a beat's own instruments are never doubled.
+    //   answer = the lines that reply to you   fill = small plucked figures   sparkle = the chime on a landing note   support = the long soft notes
+    const JOBS = { answer: "lead", fill: "pluck", sparkle: "pluck", support: "pad" };
+    const BRIGHT = ["glockenspiel", "vibraphone", "xylophone", "marimba", "kalimba", "mbira", "balafon", "harp"];
+    // a genre that has no list (or a page where soundfit.js is not loaded) gets this neutral set
     const GUESTS = {
-        afrobeats: { answer: ["saxophone", "flute", "vibraphone", "clarinet"], fill: ["kalimba", "mbira", "guitar-nylon", "balafon"], sparkle: ["glockenspiel", "vibraphone", "xylophone"], support: ["cello", "french-horn", "harmonium"] },
-        amapiano:  { answer: ["saxophone", "flute", "vibraphone", "epiano"], fill: ["marimba", "kalimba", "guitar-nylon", "mbira"], sparkle: ["vibraphone", "glockenspiel", "xylophone"], support: ["organ", "harmonium", "cello"] },
-        afrohouse: { answer: ["saxophone", "flute", "marimba", "kalimba"], fill: ["mbira", "balafon", "kalimba", "marimba"], sparkle: ["xylophone", "glockenspiel", "vibraphone"], support: ["organ", "cello", "harmonium"] },
-        rnb:       { answer: ["epiano", "saxophone", "clarinet", "violin", "flute"], fill: ["harp", "guitar-nylon", "vibraphone"], sparkle: ["glockenspiel", "harp", "vibraphone"], support: ["cello", "violin", "organ"] },
-        trap:      { answer: ["flute", "violin", "epiano", "harp"], fill: ["harp", "kalimba", "mbira", "xylophone"], sparkle: ["glockenspiel", "xylophone", "harp"], support: ["cello", "violin", "french-horn"] },
         universal: { answer: ["saxophone", "flute", "epiano", "clarinet"], fill: ["kalimba", "guitar-nylon", "marimba", "harp"], sparkle: ["glockenspiel", "vibraphone", "xylophone"], support: ["cello", "harmonium", "organ"] }
     };
+    // How much room the genre leaves around the voice (1 = as much as is possible). R&B, Afro-Lust and trap are vocal-forward and spare.
+    const ROOM = { afrobeats: 1, amapiano: 1, afrohouse: 0.9, rnb: 0.8, afrolust: 0.8, trap: 0.75, universal: 1 };
+    const GENRE_LABEL = { afrobeats: "Afrobeats", rnb: "R&B", amapiano: "Amapiano", afrohouse: "Afro house", trap: "Trap", afrolust: "Afro-Lust", universal: "this style" };
+    const genreKnown = (genre) => typeof soundFitList === "function" && typeof SOUND_FIT !== "undefined" && !!SOUND_FIT[genre];
+    const fitsGenre = (genre, style, role, id) => !genreKnown(genre) || soundFits(genre, style, role, id);
+    // The instruments the genre allows for each job (only ones with a playing range). null when the genre has no list.
+    function fitPools(genre, style) {
+        if (!genreKnown(genre)) return null;
+        const melodic = (id) => !!REG[id] && id !== "808";
+        const list = (role) => soundFitList(genre, style, role).filter(melodic);
+        const pluck = list("pluck"), bright = pluck.filter((id) => BRIGHT.indexOf(id) >= 0);
+        return { answer: list("lead"), fill: pluck, sparkle: bright.length ? bright : pluck, support: list("pad") };
+    }
     // an instrument that is played from its own recording (the trumpet and the guests), as opposed to Beat Lab's lead / pluck / bell / keys
-    const isRecorded = (inst) => inst === "trumpet" || !!GUEST_IDS[inst];
-    const GUEST_IDS = {}; Object.keys(GUESTS).forEach((g) => ["answer", "fill", "sparkle", "support"].forEach((r) => GUESTS[g][r].forEach((id) => { GUEST_IDS[id] = true; })));
+    const ENGINE_PARTS = { lead: 1, pluck: 1, bell: 1, keys: 1 };
+    const isRecorded = (inst) => !ENGINE_PARTS[inst];
 
     function write(S, opts) {
         const R = rng(opts.seed || 1), beatSec = 60 / S.bpm, eighth = beatSec / 2, pcs = scalePcs(S.key), pal = S.palette || { answer: ["trumpet"], support: "trumpet" };
@@ -197,7 +215,8 @@
         const grid = (t) => { const k = Math.ceil((t - 1e-6) / eighth); return k * eighth + (k % 2 ? swing * 0.4 * eighth : 0); };
         const regOf = (inst) => { const r = REG[inst] || REG.trumpet, c = clamp(Math.round(med + r.off), r.lo + 5, r.hi - 5); return [clamp(c - 7, r.lo, r.hi), clamp(c + 7, r.lo, r.hi)]; };
         const nearestIn = (target, set, a, b) => { let best = null; for (let m = a; m <= b; m++) if (set.has(mod12(m)) && (best == null || Math.abs(m - target) < Math.abs(best - target))) best = m; return best == null ? Math.round(target) : best; };
-        const amountK = opts.amount === "lots" ? 1 : opts.amount === "normal" ? 0.7 : 0.4;       // how much of what is possible is used
+        const room = pal.room != null ? pal.room : 1;                                           // how much space the genre leaves around the voice
+        const amountK = (opts.amount === "lots" ? 1 : opts.amount === "normal" ? 0.7 : 0.4) * room;       // how much of what is possible is used
         const needed = (a, b, tol) => !S.activity || S.activity.at(a, b) <= tol;               // is the beat quiet enough there to want something?
 
         // which sung lines are the big ones (loudest 35%): extras go there, the quiet lines are left to the voice
@@ -332,7 +351,8 @@
         }
         const count = (role) => out.filter((n) => n.role === role).length;
         const insts = [...new Set(out.map((n) => n.inst))];
-        return { notes: out, answers: count("answer") ? placed : 0, eligible, fills: count("fill"), sparkles: count("sparkle"), supported: count("support"), dropped, instruments: insts, register: regOf(pal.answer[0] || "trumpet"), vocalRange: [Math.round(p10), Math.round(p90)] };
+        const byRole = {}; ["answer", "fill", "sparkle", "support"].forEach((r) => { byRole[r] = [...new Set(out.filter((n) => n.role === r).map((n) => n.inst))]; });
+        return { byRole, notes: out, answers: count("answer") ? placed : 0, eligible, fills: count("fill"), sparkles: count("sparkle"), supported: count("support"), dropped, instruments: insts, register: regOf(pal.answer[0] || "trumpet"), vocalRange: [Math.round(p10), Math.round(p90)] };
     }
 
     // ---------------------------------------------------------------- 3. PLAY: the trumpet
@@ -479,7 +499,13 @@
         let eng = null;
         if (engineNotes.length) {
             try { eng = await renderEngineStem(engineNotes, S.plan, S); } catch (e) { console.warn("engine stem", e); eng = null; }
-            if (!eng) { for (const n of engineNotes) { renderTrumpet(sup, sr, Object.assign({}, n, { midi: clamp(n.midi, 55, 84) }), { muted: true, voices: 2 }); await Y(); } report.fallback = true; }
+            if (!eng) {
+                // the beat's own instruments could not be played here: a sound from the genre's own lead list plays the lines instead, softly (the trumpet only where the genre uses one)
+                const plan = S.plan || {}, cands = (genreKnown(plan.genre) ? soundFitList(plan.genre, plan.styleId, "lead").filter((id) => REG[id]) : ["trumpet"]).slice(0, 4);
+                const loaded = await ensureRecorded(cands), sub = loaded[0] || null;
+                if (sub) for (const n of engineNotes) { const r = REG[sub] || REG.trumpet; renderRecorded(sup, sr, Object.assign({}, n, { midi: clamp(n.midi, r.lo, r.hi) }), { muted: true, voices: 2 }, sub); await Y(); }
+                report.fallback = true;
+            }
         }
         const engL = new Float32Array(N), engR = new Float32Array(N);
         if (eng) { const a = eng.getChannelData(0), b = eng.numberOfChannels > 1 ? eng.getChannelData(1) : a, len = Math.min(N, a.length); engL.set(a.subarray(0, len)); engR.set(b.subarray(0, len)); }
@@ -556,52 +582,79 @@
 
     // ---------------------------------------------------------------- what to play it with
     // Beat Lab beats carry their own sound (the pack they were made with): the lines use exactly that. Any other beat gets the
-    // sound pack that suits its style, found from its tempo and the style the analysis heard.
+    // sound the producer would choose for its style (found from its tempo and the style the analysis heard), which is always from that
+    // genre's own lists (soundfit.js).
+    // The beat's own lead answers you; chord-led styles (amapiano, R&B, Afro-Lust) let the keys answer too. The trumpet is NOT a default
+    // any more: it plays only where the genre's lead list has it (highlife, afro-rave, R&B, afro house) or when "Trumpet only" is chosen.
     const ROLES = {
-        afrobeats: { answer: ["trumpet", "lead"], support: "trumpet", why: "trumpet and the beat's lead answer you, small plucked fills appear where the beat has room" },
-        amapiano:  { answer: ["keys", "lead"], support: "keys", why: "keys and the lead answer you, small plucked fills appear where the beat has room" },
-        afrohouse: { answer: ["lead", "pluck"], support: "keys", why: "the lead and plucks answer you" },
-        rnb:       { answer: ["keys", "lead"], support: "keys", why: "soft keys and the lead answer you, small plucked fills appear where the beat has room" },
-        trap:      { answer: ["lead", "pluck"], support: "keys", why: "the lead and plucks answer you, small fills appear where the beat has room" },
-        universal: { answer: ["trumpet"], support: "trumpet", why: "a trumpet answers you, small plucked fills appear where the beat has room" }
+        afrobeats: { answer: ["lead"], support: "keys" },
+        amapiano:  { answer: ["keys", "lead"], support: "keys" },
+        afrohouse: { answer: ["lead", "pluck"], support: "keys" },
+        rnb:       { answer: ["keys", "lead"], support: "keys" },
+        afrolust:  { answer: ["lead", "keys"], support: "keys" },
+        trap:      { answer: ["lead", "pluck"], support: "keys" },
+        universal: { answer: ["lead"], support: "keys" }
     };
     function buildPlan(beat, info, bpm, seed, mode) {
-        const trumpetOnly = { genre: "afrobeats", styleId: null, sound: null, engine: false, source: "the recorded trumpet", palette: { answer: ["trumpet"], support: "trumpet", fill: false, sparkle: false } };
+        const trumpetOnly = { genre: "afrobeats", styleId: null, sound: null, engine: false, source: "the recorded trumpet (you chose Trumpet only)", palette: { answer: ["trumpet"], support: "trumpet", fill: false, sparkle: false } };
         if (mode === "trumpet") return trumpetOnly;
-        if (typeof createEngine !== "function" || typeof Tone === "undefined" || typeof resolveTemplate !== "function") return mode === "full" ? Object.assign(trumpetOnly, { rolesKey: "universal", guests: chooseGuests("universal", null, seed) }) : trumpetOnly;
-        let genre, styleId = null, sound, source, rolesKey;
+        if (typeof createEngine !== "function" || typeof Tone === "undefined" || typeof resolveTemplate !== "function") return mode === "full" ? Object.assign(trumpetOnly, { rolesKey: "universal", source: "the recorded trumpet", guests: chooseGuests("universal", null, seed, null) }) : Object.assign(trumpetOnly, { source: "the recorded trumpet" });
+        let genre, styleId = null, sound, source, rolesKey, scale = "minor";
         if (beat.engine && beat.engine.sound && beat.engine.genre) {
             genre = beat.engine.genre; styleId = beat.engine.styleId || null; sound = Object.assign({}, beat.engine.sound);
             source = "the beat's own sounds"; rolesKey = ROLES[genre] ? genre : "universal";
+            scale = (beat.key && /maj/i.test(beat.key.scale || beat.key.label || "") ) ? "major" : "minor";
         } else {
             const gid = info && info.genreId;
             genre = gid === "trap" ? "trap" : gid === "amapiano" ? "amapiano" : gid === "rnb" ? "rnb" : gid === "afrobeats" ? "afrobeats" : (bpm < 90 ? "rnb" : bpm >= 120 ? "afrohouse" : bpm >= 108 ? "amapiano" : "afrobeats");
-            rolesKey = gid === "afrobeats" || gid === "amapiano" || gid === "rnb" || gid === "trap" ? gid : (!gid || gid === "universal" ? genre : "universal");   // a style we have no pack of (trap, rap) gets the neutral set
+            rolesKey = ROLES[genre] ? genre : "universal";
             try {
                 const tpl = resolveTemplate(genre, null); styleId = tpl.styleId;
                 const sc = (beat.key && beat.key.scale) || (info && info.key && info.key.scale) || "minor";
-                const made = typeof producerPick === "function" ? producerPick({ genre, style: styleId, styleName: tpl.styleName, scale: /maj/i.test(sc) ? "major" : "minor", bpm }) : null;
+                scale = /maj/i.test(sc) ? "major" : "minor";
+                const made = typeof producerPick === "function" ? producerPick({ genre, style: styleId, styleName: tpl.styleName, scale, bpm }) : null;
                 sound = made ? made.sound : null;
                 source = made ? "chosen by the producer for this beat: " + made.note : "";
             } catch (e) { sound = null; }
         }
-        if (!sound) return mode === "full" ? Object.assign(trumpetOnly, { rolesKey: rolesKey || "universal", guests: chooseGuests(rolesKey || "universal", null, seed) }) : trumpetOnly;
+        const ctx = { genre, style: styleId, scale, bpm };
+        if (!sound) return mode === "full" ? Object.assign(trumpetOnly, { rolesKey, source: "the recorded trumpet", guests: chooseGuests(rolesKey, null, seed, ctx) }) : Object.assign(trumpetOnly, { source: "the recorded trumpet" });
         const roles = ROLES[rolesKey] || ROLES.universal;
         const answer = roles.answer.slice();
-        if (mode === "lots-brass" && answer.indexOf("trumpet") < 0) answer.push("trumpet");
-        return { genre, styleId, sound, engine: true, source, rolesKey, palette: { answer, support: roles.support, fill: true, sparkle: true, why: roles.why }, guests: mode === "full" ? chooseGuests(rolesKey, sound, seed) : null };
+        if (mode === "lots-brass" && answer.indexOf("trumpet") < 0 && fitsGenre(genre, styleId, "lead", "trumpet")) answer.push("trumpet");
+        const room = ROOM[rolesKey] != null ? ROOM[rolesKey] : 1;
+        return { genre, styleId, sound, engine: true, source, rolesKey, ctx, palette: { answer, support: roles.support, fill: true, sparkle: true, room }, guests: mode === "full" ? chooseGuests(rolesKey, sound, seed, ctx) : null };
     }
 
-    // "Full band": instruments the beat does not use, taken from the recorded library for this style. Which ones is decided by the seed, so
-    // "Another take" brings other instruments. Never an instrument the beat already plays; never anything that is not a recording.
-    function chooseGuests(rolesKey, sound, seed) {
-        const pool = GUESTS[rolesKey] || GUESTS.universal, R = rng((seed || 1) * 7919 + 13);
+    // "Full band": instruments the beat does not use, from the genre's own lists. A producer does not roll dice over the whole library: the genre
+    // narrows it to the sounds it uses for each job (fitPools), the producer's taste ranks those (the vibe, the mood of the key, the tempo, the
+    // style), and the seed breaks ties, so "Another take" brings other instruments. Never an instrument the beat already plays.
+    function chooseGuests(rolesKey, sound, seed, ctx) {
+        const genre = ctx && ctx.genre, pools = ctx ? fitPools(genre, ctx.style) : null, pool = pools || GUESTS[rolesKey] || GUESTS.universal;
+        const R = rng((seed || 1) * 7919 + 13);
         let used = []; try { used = typeof soundInstrumentIds === "function" && sound ? soundInstrumentIds(sound) : []; } catch (e) { used = []; }
-        const have = (id) => id !== "trumpet" && used.indexOf(id) < 0 && (typeof instrumentInfo !== "function" || !!instrumentInfo(id));
-        const shuffled = (a) => { const b = a.filter(have); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); const t = b[i]; b[i] = b[j]; b[j] = t; } return b; };
-        const answer = shuffled(pool.answer).slice(0, 2), taken = new Set(answer);
-        const one = (list) => { const c = shuffled(list).filter((id) => !taken.has(id) || list.length < 3)[0] || null; if (c) taken.add(c); return c; };
-        const g = { answer, fill: one(pool.fill), sparkle: one(pool.sparkle), support: one(pool.support) };
+        const have = (id) => used.indexOf(id) < 0 && (typeof instrumentInfo !== "function" || !!instrumentInfo(id));
+        // the producer's taste for this beat (a vibe is drawn from the genre, the key's mood and the tempo; seeded, so the same take is the same)
+        let vibe = null, pctx = null;
+        if (pools && typeof producerScore === "function" && typeof producerVibe === "function") {
+            const real = Math.random; Math.random = rng((seed || 1) * 104729 + 7);
+            try { vibe = producerVibe({ genre, style: ctx.style, scale: ctx.scale, bpm: ctx.bpm }); } catch (e) { vibe = null; } finally { Math.random = real; }
+            pctx = { genre, style: ctx.style, scale: ctx.scale, bpm: ctx.bpm || 100, vibe };
+        }
+        const taste = (id, job) => { if (!pctx) return 1; let w = 0; try { w = producerScore(id, JOBS[job], pctx); } catch (e) { w = 0; } return Math.max(0.03, w); };
+        // the whole list in the order a producer would try them: a weighted draw without replacement
+        const ranked = (job, skip) => {
+            const left = (pool[job] || []).filter((id) => have(id) && !(skip && skip.has(id))), out = [];
+            while (left.length) {
+                const w = left.map((id) => taste(id, job)), tot = w.reduce((a, b) => a + b, 0); let r = R() * tot, k = 0;
+                for (; k < left.length - 1; k++) { r -= w[k]; if (r <= 0) break; }
+                out.push(left.splice(k, 1)[0]);
+            }
+            return out;
+        };
+        const answer = ranked("answer").slice(0, 2), taken = new Set(answer);
+        const one = (job) => { const c = ranked(job, taken)[0] || ranked(job)[0] || null; if (c) taken.add(c); return c; };
+        const g = { answer, fill: one("fill"), sparkle: one("sparkle"), support: one("support"), vibe };
         g.all = [...new Set([...g.answer, g.fill, g.sparkle, g.support].filter(Boolean))];
         g.start = Math.floor(R() * 1000);                                             // which voice answers first (so it is not always the same one)
         return g;
@@ -643,6 +696,28 @@
         for (let k = 0; k < n; k++) { let e = 0; for (let i = k * fr; i < (k + 1) * fr; i += 2) e += m[i] * m[i]; dbs[k] = db(Math.sqrt(e / (fr / 2))); }
         const active = Array.from(dbs).filter((v) => v > -80), medDb = active.length ? pct(active, 0.5) : -60;
         return { at(a, b) { const k0 = Math.max(0, Math.floor(a / 0.1)), k1 = Math.min(n - 1, Math.floor(b / 0.1)); if (k1 < k0) return 0; let s = 0; for (let k = k0; k <= k1; k++) s += dbs[k]; return s / (k1 - k0 + 1) - medDb; } };
+    }
+
+    // The producer's reasoning, in words, from what was really chosen (not a fixed sentence per style)
+    function whyText(plan, written) {
+        const label = GENRE_LABEL[plan.genre] || GENRE_LABEL[plan.rolesKey] || "this style";
+        const known = plan.engine && genreKnown(plan.genre);
+        const nameOf = (inst) => {
+            if (isRecorded(inst)) return typeof instrumentName === "function" ? instrumentName(inst).toLowerCase() : inst;
+            const part = { lead: "lead", pluck: "pluck", keys: "chords", bell: "bell" }[inst], sid = plan.sound && part && plan.sound[part], id = sid ? String(sid).replace(/^s-/, "") : null;
+            return id && typeof instrumentName === "function" && typeof instrumentInfo === "function" && instrumentInfo(id) ? "the beat's own " + instrumentName(id).toLowerCase() : (INST_NAME[inst] || inst);
+        };
+        const list = (ids) => ids.map(nameOf).join(" and ");
+        const by = written.byRole || {}, bits = [];
+        if (by.answer && by.answer.length) bits.push("the answers to your lines are played by " + list(by.answer));
+        if (by.fill && by.fill.length) bits.push("the small fills by " + list(by.fill));
+        if (by.sparkle && by.sparkle.length) bits.push("the chime on phrase ends by " + list(by.sparkle));
+        if (by.support && by.support.length) bits.push("the soft long notes by " + list(by.support));
+        let txt = bits.length ? (known ? label + ": " : "") + bits.join(", ") + "." : "";
+        if (known && plan.guests && plan.guests.all.length) txt += " The guests are all sounds " + label + " uses for those jobs" + (plan.guests.vibe ? ", picked for a " + plan.guests.vibe + " feel" : "") + ".";
+        if (known && plan.palette && plan.palette.answer.indexOf("trumpet") < 0 && !(by.answer || []).includes("trumpet") && !fitsGenre(plan.genre, plan.styleId, "lead", "trumpet")) txt += " No trumpet: it is not a " + label + " sound.";
+        if (known && plan.palette && plan.palette.room < 1) txt += " " + label + " keeps extra space around the voice, so there are fewer lines.";
+        return txt.trim();
     }
 
     // ---------------------------------------------------------------- put it all together
@@ -712,7 +787,7 @@
             notes: written.notes, chordsUsed: chords,
             report: {
                 key: keyText, tempo: Math.round(bpm) + " BPM",
-                answers: written.answers, fills: written.fills, sparkles: written.sparkles, support: written.supported, dropped: written.dropped, instruments: written.instruments, guests: guestNames.filter((id) => written.instruments.indexOf(id) >= 0).map((id) => (typeof instrumentName === "function" ? instrumentName(id) : id)), sounds: plan.source, why: guestNames.length ? "" : (plan.palette.why || ""), fallback: !!mixRep.fallback, register: NOTE[mod12(written.register[0])] + " to " + NOTE[mod12(written.register[1])] + ", above your " + NOTE[mod12(written.vocalRange[0])] + "-" + NOTE[mod12(written.vocalRange[1])],
+                answers: written.answers, fills: written.fills, sparkles: written.sparkles, support: written.supported, dropped: written.dropped, instruments: written.instruments, guests: guestNames.filter((id) => written.instruments.indexOf(id) >= 0).map((id) => (typeof instrumentName === "function" ? instrumentName(id) : id)), sounds: plan.source, why: whyText(plan, written), fallback: !!mixRep.fallback, register: NOTE[mod12(written.register[0])] + " to " + NOTE[mod12(written.register[1])] + ", above your " + NOTE[mod12(written.vocalRange[0])] + "-" + NOTE[mod12(written.vocalRange[1])],
                 mix: mixRep.gainSteps, melodyDb: mixRep.melodyDb, voiceDb: mixRep.voiceDb, melOverVoice: mixRep.melOverVoice,
                 vocalVersion: heard.clips.map((c) => c.id + ":" + c.start.toFixed(2) + ":" + c.duration.toFixed(2)).join("|")
             }
@@ -807,7 +882,7 @@
         const w = { why: (D() && D().beat && D().beat.melodyCheck && D().beat.melodyCheck.why) || "" };
         if (D() && D().beat && D().beat.buffer && !D().beat.melodyCheck) beatHasMelody(D().beat).then(() => { if (ui.open) paint(); });
         sheet.innerHTML =
-            '<p class="ml-lead"><b>Melody that fits your vocal.</b> Short lines written around what you sang, played by recorded instruments: the beat\'s own, a trumpet and, in Full band, guests the beat does not use (sax, flute, kalimba, vibraphone, cello and more). They answer you in the gaps and never play over the singing.' + (current() ? "" : " Autopilot adds this by itself when the beat has no melody.") + "</p>" +
+            '<p class="ml-lead"><b>Melody that fits your vocal.</b> Short lines written around what you sang, played by recorded instruments: the beat\'s own and, in Full band, guests that this style really uses and the beat does not (a sax or flute for the answers, a kalimba or guitar for the small fills, a vibraphone chime, an organ or cello underneath). They answer you in the gaps and never play over the singing.' + (current() ? "" : " Autopilot adds this by itself when the beat has no melody.") + "</p>" +
             '<div class="ml-row"><span>Sounds</span>' + seg("instruments", ui.instruments, [["full", "Full band"], ["auto", "Match the beat"], ["trumpet", "Trumpet only"]]) + "</div>" +
             '<div class="ml-row"><span>Answer the voice</span>' + seg("answer", ui.answer, [[true, "On"], [false, "Off"]]) + "</div>" +
             '<div class="ml-row"><span>Support long notes</span>' + seg("support", ui.support, [["off", "Off"], ["double", "Double"], ["harmony", "Harmonise"]]) + "</div>" +
@@ -817,7 +892,7 @@
             (m ? '<button type="button" class="bp-mini" data-ml-act="regen">Regenerate</button><button type="button" class="bp-mini" data-ml-act="toggle">' + (m.on ? "Hide" : "Show") + '</button><button type="button" class="bp-mini" data-ml-act="remove">Remove</button>' : "") +
             (previous !== null && (previous || m) ? '<button type="button" class="bp-mini" data-ml-act="undo">Undo</button>' : "") + "</div>" +
             (note ? '<p class="ml-note">' + note + "</p>" : "") +
-            (rp ? '<ul class="ml-report"><li>' + rp.key + "</li><li>" + describe(rp) + "</li><li>" + (rp.sounds ? "Sounds: " + rp.sounds + (rp.why ? ": " + rp.why + "." : ".") : "Sounds: the recorded trumpet.") + (rp.guests && rp.guests.length ? " Guest instruments the beat does not use: " + rp.guests.join(", ") + " (Regenerate brings others)." : "") + (rp.fallback ? " (The beat's instruments were not available here, so a muted trumpet played those lines.)" : "") + "</li><li>Mix: about " + Math.round(rp.voiceDb - rp.melodyDb) + " dB under your voice, in a pocket at 2.5 kHz, lowered while you sing" + (rp.mix && rp.mix.length > 1 ? "; " + rp.mix.slice(1).join("; ") : "") + ".</li></ul>" : (w.why ? '<p class="ml-note">' + w.why + "</p>" : ""));
+            (rp ? '<ul class="ml-report"><li>' + rp.key + "</li><li>" + describe(rp) + "</li><li>" + (rp.sounds ? "Sounds: " + rp.sounds + "." + (rp.why ? " " + rp.why : "") : "Sounds: the recorded trumpet.") + (rp.guests && rp.guests.length ? " Guest instruments the beat does not use: " + rp.guests.join(", ") + " (Regenerate brings others)." : "") + (rp.fallback ? " (The beat's instruments were not available here, so a muted trumpet played those lines.)" : "") + "</li><li>Mix: about " + Math.round(rp.voiceDb - rp.melodyDb) + " dB under your voice, in a pocket at 2.5 kHz, lowered while you sing" + (rp.mix && rp.mix.length > 1 ? "; " + rp.mix.slice(1).join("; ") : "") + ".</li></ul>" : (w.why ? '<p class="ml-note">' + w.why + "</p>" : ""));
         sheet.querySelectorAll("[data-ml]").forEach((b) => b.addEventListener("click", () => { const k = b.dataset.ml; ui[k] = k === "answer" ? b.dataset.v === "true" : b.dataset.v; paint(); }));
         sheet.querySelectorAll("[data-ml-act]").forEach((b) => b.addEventListener("click", () => ({ add, regen: regenerate, toggle, remove, undo }[b.dataset.mlAct]())));
         const au = sheet.querySelector("#ml-auto"); if (au) au.addEventListener("change", () => { settings().set("autoMelody", au.checked); suppressed = false; });
@@ -829,7 +904,7 @@
         if (rp.fills) parts.push(rp.fills + (rp.fills === 1 ? " small fill" : " small fills") + " in short gaps");
         if (rp.sparkles) parts.push(rp.sparkles + (rp.sparkles === 1 ? " chime" : " chimes") + " on phrase ends");
         if (rp.support) parts.push(rp.support + " supported note" + (rp.support === 1 ? "" : "s"));
-        const who = (rp.instruments || ["trumpet"]).map((i) => INST_NAME[i] || (typeof instrumentName === "function" && GUEST_IDS[i] ? instrumentName(i) : i)).join(", ");
+        const who = (rp.instruments || ["trumpet"]).map((i) => INST_NAME[i] || (typeof instrumentName === "function" && isRecorded(i) ? instrumentName(i) : i)).join(", ");
         return parts.join(", ") + ". Played by: " + who + ". Each is only added where the beat has room, and never over your singing" + (rp.dropped ? " (" + rp.dropped + " extra notes were left out to keep it light)" : "") + ".";
     }
     function build() {
@@ -850,5 +925,5 @@
     function init() { build(); setInterval(autoTick, 2500); window.addEventListener("vl-set-beat-studio", () => { suppressed = false; lastAuto = ""; previous = null; }); }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 
-    root.VLMelody = { beatHasMelody, generate, apply, add, regenerate, remove, undo, toggle, wantsMelody, chordsOf, write, listenToVocal, linesOf, singerKey, fitOf, _internal: { biquad, renderTrumpet, renderRecorded, GUESTS, REG, chooseGuests, snapToScale, scalePcs, rng } };
+    root.VLMelody = { hasMelody: () => { try { return !!current() && !suppressed; } catch (e) { return false; } }, beatHasMelody, generate, apply, add, regenerate, remove, undo, toggle, wantsMelody, chordsOf, write, listenToVocal, linesOf, singerKey, fitOf, _internal: { biquad, renderTrumpet, renderRecorded, GUESTS, REG, chooseGuests, fitPools, buildPlan, whyText, isRecorded, ROLES, ROOM, snapToScale, scalePcs, rng } };
 })(typeof window !== "undefined" ? window : this);

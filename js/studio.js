@@ -898,8 +898,10 @@ function createStudioEngine() {
     // shelfBoost kept low: big air on home/quiet takes is what keeps them from sounding studio-clean.
     const EQ_LIMITS = { cut: -4.5, boost: 2.5, shelfCut: 0, shelfBoost: 1.5, highCut: -0.5, harshCut: -1.0, totalBoost: 3.2, totalCut: -6, presenceBoost: 1.6, highBoost: 1.8 };
 
-    // average 1/3-octave band spectrum of the singing, in dB
-    function bandSpectrum(channels, sr) {
+    // average 1/3-octave band spectrum of the singing, in dB.
+    // Written as a generator (v2.26.2): it hands control back every few dozen frames, so a caller on the page can let the screen
+    // breathe in between (fxbrain.js does, on long songs). bandSpectrum() below drains it in one go, exactly as before.
+    function* bandSpectrumSteps(channels, sr) {
 
         const N = 4096, hop = 2048, n = channels[0].length;
         const win = new Float64Array(N);
@@ -923,6 +925,7 @@ function createStudioEngine() {
         const re = new Float64Array(N), im = new Float64Array(N);
         const acc = new Float64Array(N / 2);
 
+        let done = 0;
         for (const [s] of used) {
             for (let i = 0; i < N; i++) {
                 let v = 0;
@@ -931,6 +934,7 @@ function createStudioEngine() {
             }
             fft(re, im);
             for (let k = 0; k < N / 2; k++) acc[k] += re[k] * re[k] + im[k] * im[k];
+            if ((++done & 31) === 0) yield;
         }
 
         const binHz = sr / N;
@@ -943,6 +947,7 @@ function createStudioEngine() {
         }
         return out;
     }
+    function bandSpectrum(channels, sr) { const g = bandSpectrumSteps(channels, sr); let r; while (!(r = g.next()).done); return r.value; }
 
     // Level-independent comparison: both curves are measured against their
     // own average over 500 Hz - 2 kHz.
@@ -1570,7 +1575,8 @@ function createStudioEngine() {
         want = Math.max(want, o.floorDb); want = Math.min(want, o.ceilingDb);
         const gap = want - m.medianDb;
         if (gap < 0.8) return res;
-        const render = (b) => { const k1 = design.highShelf(o.shelfHz, b, sr), k2 = design.peaking(3400, b * 0.25, 0.8, sr); return channels.map((x) => runBiquad(runBiquad(x, k1), k2)); };
+        // o.bell: a broad bell around 5 kHz instead of a shelf, so nothing is lifted above ~9 kHz (a take whose hiss was just turned down)
+        const render = (b) => { const k1 = o.bell ? design.peaking(5000, b, 0.9, sr) : design.highShelf(o.shelfHz, b, sr), k2 = design.peaking(3400, b * 0.25, 0.8, sr); return channels.map((x) => runBiquad(runBiquad(x, k1), k2)); };
         let boost = Math.min(o.maxBoostDb, gap * o.strength);
         let out = render(boost), after = measureTop(out, sr).medianDb;
         // a shelf only partly lands inside the measured 4-9 kHz band: check what it achieved and correct once
@@ -1597,6 +1603,66 @@ function createStudioEngine() {
         result.applied = true;
         result.cutDb = cut;
         return result;
+    }
+
+    // ---------------------------------------------------------
+    // 2d. Steady "sizzle" on the very top (v2.29.2)
+    //
+    // Phone recording apps (and their noise suppression) can leave a take with a constant, noise-like band at 8-14 kHz that is there ONLY while
+    // the singer sings; everything between the phrases is cut to silence, so no measure of the "gaps" can see it. A clean voice keeps its 8-14 kHz
+    // energy 35-55 dB under its body (0.3-3 kHz) except inside "s" sounds, so even the QUIET quarter of its frames reads very low. Here
+    // the quiet quarter of the singing frames is already around -20 dB: the hiss is on every note. It is cheap to carry through a
+    // mix and it grows with every make-up gain after it (compressors, level match, mastering), and it is also why raising the volume made
+    // this take sound worse. The measure above (measureTop) stops at 9 kHz, and the EQ averages the bands above 8 kHz together with the one at 16 kHz,
+    // so neither noticed it; the EQ even added "air" on top.
+    // ---------------------------------------------------------
+    // Trigger -27 dB (the two real phone takes read -20 and -22; a synthetic clean voice reads -54). The aim is -30: a high shelf at 8 kHz
+    // (two gentle ones in a row, so it turns down 9-14 kHz without dulling 3-6 kHz) brings the reading down by about 0.75 dB per dB of cut.
+    const SIZZLE = { triggerDb: -27, targetDb: -30, perCutDb: 0.75, maxCutDb: 12, minCutDb: 1.5, shelfHz: 8000 };
+
+    // p25 of (8-14 kHz energy / 0.3-3 kHz energy) over the louder 60% of the sounding frames, in dB. null if the take is too short or too low-rate.
+    function sizzleReading(channels, sr) {
+        if (sr < 32000) return null;
+        const n = channels[0].length;
+        const mono = new Float32Array(n);
+        for (const ch of channels) for (let i = 0; i < n; i++) mono[i] += ch[i] / channels.length;
+        const band = (hp, lp) => runCascade(runCascade(mono, [design.highpass(hp, sr), design.highpass(hp, sr)]), [design.lowpass(lp, sr), design.lowpass(lp, sr)], true);
+        const hi = band(8000, Math.min(14000, sr * 0.45)), mid = band(300, 3000);
+        const win = Math.round(0.05 * sr), frames = Math.floor(n / win);
+        const eMid = [], eHi = [];
+        for (let f = 0; f < frames; f++) {
+            let a = 0, b = 0;
+            for (let i = f * win, e = i + win; i < e; i++) { a += mid[i] * mid[i]; b += hi[i] * hi[i]; }
+            a /= win; b /= win;
+            if (a > 1e-10) { eMid.push(a); eHi.push(b); }              // digital silence is not singing
+        }
+        if (eMid.length < 30) return null;
+        const sortedMid = eMid.slice().sort((p, q) => p - q);
+        const floor = sortedMid[Math.floor(sortedMid.length * 0.4)];   // the louder 60% of the sounding frames
+        const r = [];
+        for (let i = 0; i < eMid.length; i++) if (eMid[i] >= floor) r.push(10 * Math.log10((eHi[i] + 1e-20) / (eMid[i] + 1e-20)));
+        if (r.length < 20) return null;
+        r.sort((p, q) => p - q);
+        return { p25Db: r[Math.floor(r.length * 0.25)], p50Db: r[r.length >> 1], frames: r.length };
+    }
+
+    // Turn the top (8 kHz and up, two high shelves) down by as much as the take is over. options.analyzeOnly: measure and say, change nothing.
+    function calmSizzle(channels, sr, options) {
+        const o = Object.assign({}, SIZZLE, options || {});
+        const res = { applied: false, cutDb: 0, p25Db: null, afterDb: null, channels };
+        const m = sizzleReading(channels, sr);
+        if (!m) return res;
+        res.p25Db = m.p25Db;
+        const cut = Math.min(o.maxCutDb, Math.max(0, (m.p25Db - o.targetDb) / o.perCutDb));
+        if (m.p25Db < o.triggerDb || cut < o.minCutDb) return res;
+        res.wantedCutDb = Math.round(cut * 10) / 10;
+        if (o.analyzeOnly) { res.sizzly = true; return res; }
+        const k = design.highShelf(o.shelfHz, -cut / 2, sr);
+        res.channels = channels.map((x) => runBiquad(runBiquad(x, k), k));
+        const a = sizzleReading(res.channels, sr);
+        res.afterDb = a ? a.p25Db : null;
+        res.applied = true; res.sizzly = true; res.cutDb = Math.round(cut * 10) / 10;
+        return res;
     }
 
     // ---------------------------------------------------------
@@ -1662,6 +1728,14 @@ function createStudioEngine() {
             }
         }
 
+        // Steady hiss on the top that is there only while singing: the EQ must not add "air" on top of it (see calmSizzle)
+        let sizzle = { applied: false, cutDb: 0 };
+        let sizzleProbe = null;
+        if (o.sizzle !== false) {
+            sizzleProbe = calmSizzle(ch, sr, Object.assign({}, typeof o.sizzle === "object" ? o.sizzle : {}, { analyzeOnly: true }));
+            if (sizzleProbe.sizzly) eqOpts = Object.assign({}, eqOpts, { airDb: 0 });
+        }
+
         let eq = null;
         if (o.autoEq) {
             const spectrum = bandSpectrum(ch, sr);
@@ -1675,6 +1749,16 @@ function createStudioEngine() {
             } else {
                 report.push("Not enough singing to judge the tone, so the EQ was skipped.");
             }
+        }
+
+        if (sizzleProbe && sizzleProbe.sizzly) {
+            sizzle = calmSizzle(ch, sr, typeof o.sizzle === "object" ? o.sizzle : undefined);
+            if (sizzle.applied) {
+                ch = sizzle.channels;
+                report.push(`The very top of this take hisses the whole time you sing: even on the quieter notes the 8-14 kHz band is only ${Math.round(-sizzle.p25Db)} dB under the body of the voice (a clean voice is usually far lower; phone recording apps often leave this). Turned everything above about 8 kHz down by ${sizzle.cutDb.toFixed(1)} dB, and did not add "air" on top of it.` + (sizzle.afterDb != null && sizzle.afterDb > SIZZLE.triggerDb ? " That is as much as it will take without dulling the voice, so some hiss is left; recording a little further from the phone, or with its noise suppression off, helps most." : ""));
+            }
+        } else if (o.sizzle !== false) {
+            report.push("Checked the top end for steady hiss while singing: none.");
         }
 
         // room/mic resonances: persistent narrow peaks the EQ's broad bands cannot reach
@@ -1738,7 +1822,7 @@ function createStudioEngine() {
                     : `Checked the gaps between phrases: already tight.`));
         }
 
-        return { channels: ch, deEss: de, eq, strain, resonance, calm, report };
+        return { channels: ch, deEss: de, eq, strain, resonance, calm, sizzle, report };
     }
 
     function finishVocal(channels, options) {
@@ -2462,7 +2546,7 @@ function createStudioEngine() {
 
     return {
         fft, design, biquadMagDb, runBiquad, runCascade,
-        highPass, deEss, calmVoice, measureTop, restoreTop, calmMixTop, deStrain, deResonate, tidyLowEnd, bandSpectrum, planEq, applyEq, saturate,
+        highPass, deEss, calmVoice, measureTop, restoreTop, calmMixTop, calmSizzle, sizzleReading, deStrain, deResonate, tidyLowEnd, bandSpectrum, bandSpectrumSteps, planEq, applyEq, saturate,
         prepareVocal, finishVocal,
         makeReverbIR, makeEcho, duckCurve, applyDuck, levelBelowVocal,
         glue, limiter, truePeakDb, master,

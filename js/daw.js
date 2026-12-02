@@ -124,6 +124,7 @@
         return SL.resolveGain({
             mode: lane.mixLevel || defaultMixLevel(lane.type),
             type: lane.type,
+            autoRelDb: lane.autoRelDb,
             laneDb: lvl.db,
             laneActiveSec: lvl.activeSec,
             leadDb: mainDb,
@@ -1197,9 +1198,11 @@
 
     // How late the take arrives: what you hear comes out of the speaker/earbuds a moment after it is played
     // (output delay) and the mic reports it a moment after you sing (input delay). Both are taken off the take.
+    // (js/latency.js decides: what the person measured with "Measure my delay", else the browser's numbers, else a wireless guess)
     function recordingDelay(ctx, mic) {
-        let out = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
         const track = mediaStream && mediaStream.getAudioTracks()[0];
+        if (window.VLLatency) return window.VLLatency.delayFor(ctx, { label: mic && mic.label, wireless: mic && mic.wireless, track });
+        let out = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
         let inn = (track && track.getSettings && track.getSettings().latency) || 0.015;
         let estimated = false;
         // Wireless earbuds: browsers often report almost no delay although it is really 150 ms or more
@@ -1388,9 +1391,10 @@
         renderLanes();
         updateTotals();
         refreshRoles();
+        if (window.VLLatency) window.VLLatency.hint(delay);
         status("Saved Take " + takeNum + " @ " + fmt(songStart) + (Math.abs(polishTake.lastGainDb || 0) >= 3 ? " · level " + ((polishTake.lastGainDb > 0 ? "+" : "") + Math.round(polishTake.lastGainDb)) + " dB" : ""));
         if (S.report) {
-            S.report("Last take: " + Math.round(delay.total * 1000) + " ms of delay removed (" + Math.round(delay.out * 1000) + " out + " + Math.round(delay.inn * 1000) + " in" +
+            S.report("Last take: " + Math.round(delay.total * 1000) + " ms of delay removed (" + (delay.measured ? "measured" + (delay.exact ? "" : " with other earbuds of the same kind") : Math.round(delay.out * 1000) + " out + " + Math.round(delay.inn * 1000) + " in") +
                 (delay.estimated ? ", estimated for wireless earbuds" : "") + (nudge ? ", " + Math.round(nudge * 1000) + " ms nudge" : "") + ")" +
                 (recMic && recMic.label ? " · mic: " + recMic.label : "") + (engine && engine.kind === "mediarecorder" ? " · this browser has no exact recorder, so timing is approximate" : "") + ".");
         }
@@ -1813,7 +1817,9 @@
             const ap = window.VLStudioAutopilot;
             if (ap && ap.on && ap.runNow) {                                     // Autopilot runs here only, right before the hand-over
                 status("Autopilot is producing your vocals…");
-                try { await ap.runNow(); } catch (apErr) { console.warn("Autopilot before send failed", apErr); }
+                let apResult = null;
+                try { apResult = await ap.runNow(); } catch (apErr) { console.warn("Autopilot before send failed", apErr); }
+                if (apResult === "cancelled") { status("Stopped. Nothing was sent. Tap Send again whenever you are ready; the takes Autopilot finished keep their changes (Undo is on each clip)."); return; }     // v2.26.2: Cancel on the progress bar
             }
             status("Rendering composite vocal…");
             const composite = await renderCompositeVocal();
@@ -1990,7 +1996,7 @@
             sendToPipeline,
             MAX_LANES,
             // used by the FX Rack (fxrack.js)
-            api: { renderLanes, updateTotals, refreshRoles, ensureCtx, status, pause: pauseTransport, drawRuler, pxPerSec, timelineWidth, totalDuration, renderMix, refreshAutomation, getPlayhead: () => playhead, setPlayhead: (v) => { playhead = Math.max(0, v); updatePlayheadUi(); }, isPlaying: () => isPlaying, reschedule: () => { if (isPlaying && !isRecording) scheduleFrom(playhead); }, setZoom, getZoom: () => zoom, setActiveLane, getActiveLane: () => activeLaneId, audioBufferToWav, uid, setBeatInfo, snapTime, gridInfo, getMelody: () => melody, setMelody, snapshotProject, restoreProject, isEmpty: () => !beat.buffer && !lanes.some((l) => l.clips.length) }
+            api: { renderLanes, updateTotals, refreshRoles, ensureCtx, makeRecEngine, status, pause: pauseTransport, drawRuler, pxPerSec, timelineWidth, totalDuration, renderMix, refreshAutomation, getPlayhead: () => playhead, setPlayhead: (v) => { playhead = Math.max(0, v); updatePlayheadUi(); }, isPlaying: () => isPlaying, reschedule: () => { if (isPlaying && !isRecording) scheduleFrom(playhead); }, setZoom, getZoom: () => zoom, setActiveLane, getActiveLane: () => activeLaneId, audioBufferToWav, uid, setBeatInfo, snapTime, gridInfo, getMelody: () => melody, setMelody, snapshotProject, restoreProject, isEmpty: () => !beat.buffer && !lanes.some((l) => l.clips.length) }
         };
     }
 

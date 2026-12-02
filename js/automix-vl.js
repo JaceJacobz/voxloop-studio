@@ -427,6 +427,32 @@ function measureSpaceBudget(placedChannels, beatChannels, sr, bpm, vibe) {
 }
 
 
+/**
+ * How far the singing sits above the background (v2.29.1): the loud end of the take (90th percentile of the 46 ms levels) against the quiet end
+ * (the mean of the quietest tenth). The same reading the cleaner uses. Digital silence is ignored. Returns { gapDb, noiseDb } or null.
+ */
+function takeGap(channels) {
+  const n = channels[0].length, N = 2048, hop = 1024, rms = [];
+  for (let s = 0; s + N <= n; s += hop) {
+    let e = 0;
+    for (let c = 0; c < channels.length; c++) { const x = channels[c]; for (let i = s; i < s + N; i += 2) e += x[i] * x[i]; }
+    const r = Math.sqrt(e / (N / 2) / channels.length);
+    if (r > 1e-6) rms.push(r);
+  }
+  if (rms.length < 30) return null;
+  rms.sort((a, b) => a - b);
+  const q = Math.max(5, Math.floor(rms.length * 0.1));
+  let noise = 0; for (let i = 0; i < q; i++) noise += rms[i]; noise /= q;
+  return { gapDb: 20 * Math.log10(rms[Math.floor(rms.length * 0.9)] / noise), noiseDb: 20 * Math.log10(noise) };
+}
+
+/** An AudioBuffer from plain channel arrays. */
+function bufferFromChannels(channels, sr) {
+  const buf = new OfflineAudioContext(channels.length, channels[0].length, sr).createBuffer(channels.length, channels[0].length, sr);
+  for (let c = 0; c < channels.length; c++) buf.copyToChannel(channels[c], c);
+  return buf;
+}
+
 /** Soften only the tallest peaks so a quiet take can be boosted without clipping. */
 function peakSoften(channels, ceilingDb) {
   const ceil = Math.pow(10, (ceilingDb != null ? ceilingDb : -3) / 20);
@@ -795,6 +821,7 @@ async function processAutomix(state, options) {
   let working = vocal;
   let params = first;
   let strainStrength = 0;     // 0..1, set by the vocal polish: how much strain was found in the take
+  let sizzleCutDb = 0;        // dB the vocal polish turned the 8 kHz-and-up top down by, because the take hisses the whole time it sings (v2.29.2)
   let harshAuto = null;       // set when the harshness control is on Auto
   if (polish) {
     setStatus("Cleaning up and balancing the vocal…");
@@ -818,6 +845,7 @@ async function processAutomix(state, options) {
     lines.push(...prepared.report);
     working = prepared.buffer;
     strainStrength = (prepared.details && prepared.details.strain && prepared.details.strain.strength) || 0;
+    sizzleCutDb = (prepared.details && prepared.details.sizzle && prepared.details.sizzle.applied && prepared.details.sizzle.cutDb) || 0;
     // compressor settings follow the vocal as it is NOW (after the de-esser and EQ)
     params = Object.assign(calculateAutoMixParams(working, beat, metadata), { hpfCutoff: first.hpfCutoff, chain: first.chain });
   } else {
@@ -846,9 +874,10 @@ async function processAutomix(state, options) {
   let finished = await renderVocalChain(working, params, { highpass: !polish });
   lines.push("Evened out loud and quiet words with two-stage compression.");
   if (params.chain && params.chain.notes) lines.push(...params.chain.notes);
+  let warmOpts;
   if (polish) {
     // strained takes get less saturation: it adds harmonics exactly where the voice is already harsh
-    let warmOpts = recipe ? { sat: recipe.sat } : undefined;
+    warmOpts = recipe ? { sat: recipe.sat } : undefined;
     if (strainStrength > 0) {
       const base = (warmOpts && warmOpts.sat) || { drive: 1.35, mix: 0.08 };
       warmOpts = { sat: { drive: Math.max(1.1, base.drive * (1 - 0.15 * strainStrength)), mix: base.mix * (1 - 0.65 * strainStrength) } };
@@ -857,6 +886,43 @@ async function processAutomix(state, options) {
     finished = warm.buffer;
     lines.push(...warm.report);
   }
+
+  // 2a. The background after the compressors (v2.29.1). Make-up gain lifts the pauses by more than it lifts the singing, so a hiss that
+  // sat 30 dB under the voice can come out 12 dB under it. Noise limits how hard a take can be squeezed: listen to the gaps again, and if
+  // they closed, compress less first, then turn the pauses down with a gate that lets go slowly (the room must not vanish the instant you stop).
+  try {
+    const Gate = window.VLFx && window.VLFx.P && window.VLFx.P.gate;
+    if (brain && MB && MB.noiseGuard) {
+      const before = takeGap(channelsOf(working));
+      let after = takeGap(channelsOf(finished));
+      const guard = before && after ? MB.noiseGuard({ beforeDb: before.gapDb, afterDb: after.gapDb, vibe: brain.vibe, beatMs: brain.beatMs }) : null;
+      if (guard && guard.use) {
+        setStatus("Settling the background noise…");
+        await nextFrame();
+        lines.push(guard.note);
+        // 1. compress less: the thresholds up by what the song needs, rendered again; kept only if it really won the gap back
+        if (typeof params.peakThresh === "number" && typeof params.levelerThresh === "number") {
+          const eased = Object.assign({}, params, { peakThresh: params.peakThresh + guard.easeDb, levelerThresh: params.levelerThresh + guard.easeDb });
+          let f2 = await renderVocalChain(working, eased, { highpass: !polish });
+          if (polish) f2 = Studio.finishVocal(f2, warmOpts).buffer;
+          const a2 = takeGap(channelsOf(f2));
+          if (a2 && a2.gapDb > after.gapDb + 1.5) {
+            lines.push("Compressed less on this take (thresholds up " + guard.easeDb + " dB) so the compressors do not lift the background: it now sits " + Math.round(a2.gapDb) + " dB under the singing.");
+            finished = f2; after = a2; params = eased;
+          }
+        }
+        // 2. what is still short: the pauses down, with the slow gate
+        const remaining = guard.targetDb - after.gapDb, pauseDb = guard.gate(Math.min(remaining, guard.needDb));
+        if (pauseDb > 0 && Gate) {
+          const gp = { thr: Math.round((after.noiseDb + 15) * 2) / 2, range: pauseDb, atk: 3, hold: 150, rel: guard.releaseMs, hum: "off", humDepth: 24 };   // opens for anything more than ~6 dB over the hiss (the detector reads peaks, ~9 dB over its level)
+          const out = Gate.process(channelsOf(finished), finished.sampleRate, gp).channels;
+          finished = bufferFromChannels(out, finished.sampleRate);
+          const now = takeGap(out);
+          lines.push("Turned the pauses between lines down by up to " + pauseDb + " dB so the room stays calm" + (now ? " (the background now sits " + Math.round(now.gapDb) + " dB under the singing)." : "."));
+        }
+      }
+    }
+  } catch (guardErr) { console.warn("Noise guard failed", guardErr); }
 
   // 2b. Quiet-but-peaky takes: soften peaks first so level match can raise body without clipping
   {
@@ -930,7 +996,9 @@ async function processAutomix(state, options) {
       // if the vocal was raised an octave the untouched take is in another register, so it is no fair reference: use the lively floor only
       const raised = !!(state.octaveResult && state.octaveResult.applied);
       const rawCh = raised ? null : channelsOf(state.vocalBuffer);
-      const tg = eng.restoreTop(vocalChannels, sr, rawCh, raised ? sr : state.vocalBuffer.sampleRate, { maxBoostDb: maxBoost, floorDb });
+      // A take whose very top was turned down for hiss must not get it back: the lift is a bell around 5 kHz, not a shelf that runs up
+      // through 8-14 kHz, and it is small (the raw take's 4-9 kHz reading includes some of that hiss, so it is not a fair target)
+      const tg = eng.restoreTop(vocalChannels, sr, rawCh, raised ? sr : state.vocalBuffer.sampleRate, sizzleCutDb > 0 ? { maxBoostDb: Math.min(maxBoost, 1.5), floorDb, bell: true } : { maxBoostDb: maxBoost, floorDb });
       if (tg.applied) {
         for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = tg.channels[c];
         lines.push(`Tone guard: the vocal had lost some shine (top end ${tg.beforeDb.toFixed(1)} dB against the body${tg.rawDb != null ? `, ${tg.rawDb.toFixed(1)} dB as recorded` : ""}), so a gentle ${tg.boostDb.toFixed(1)} dB lift was added up high (now ${tg.afterDb.toFixed(1)} dB).`);
@@ -952,9 +1020,11 @@ async function processAutomix(state, options) {
     state.beatEnhance = enh.analysis;
   }
 
-  // Optional fill: add recorded instruments under the real beat where one is missing or thin
+  // Optional fill: a producer's check for what the beat is missing. fillbrain.js decides (what the genre needs, what is really gone,
+  // the least that fixes it); the parts are Beat Lab's own patterns in genre-only sounds, laid under the real beat.
+  // From Autopilot (state.autopilotFillGate) it only adds when it is sure of the beat's grid and style; ticked by hand it adds what it found.
   if (opt.fillInstruments && window.VLFill && window.VLFill.fillMissing) {
-    setStatus("Checking for missing instruments…");
+    setStatus("Listening for missing instruments…");
     await nextFrame();
     let rootPc = 0;
     let scaleName = "major";
@@ -979,14 +1049,18 @@ async function processAutomix(state, options) {
       style: recipe ? recipe.styleId : "universal",
       subgenre: genreInfo && genreInfo.sub ? genreInfo.sub : null,
       tuningCents: (state.tuneOptions && state.tuneOptions.refCents) || 0,
-      strength: 0.75
+      strength: 0.75,
+      fromBeatLab: !!(state.beatKey && state.beatKey.source === "Beat Lab"),
+      // a melody already in the beat, or one Studio wrote, means the beat does not need a second lick of its own
+      hasMelody: !!((window.VLMelody && window.VLMelody.hasMelody && window.VLMelody.hasMelody()) || (window.VLDAW && window.VLDAW.beat && window.VLDAW.beat.melodyCheck && window.VLDAW.beat.melodyCheck.has)),
+      gate: state.autopilotFillGate ? "autopilot" : null
     };
-    setStatus("Loading the drum and instrument recordings…");
-    try { if (window.VLFill.prepare) await window.VLFill.prepare(fillOptions); } catch (err) { console.warn("Fill recordings:", err); }
-    const fill = window.VLFill.fillMissing(beatChannels, sr, fillOptions);
+    setStatus("Choosing and loading the recordings the beat needs…");
+    const fill = window.VLFill.fillMissingAsync ? await window.VLFill.fillMissingAsync(beatChannels, sr, fillOptions) : window.VLFill.fillMissing(beatChannels, sr, fillOptions);
     beatChannels = fill.channels;
     lines.push(...fill.report);
     state.instrumentFill = fill.detection;
+    state.instrumentFillAdded = fill.added || [];
   }
 
   if (studioStack) {

@@ -1281,6 +1281,7 @@ async function runBeatKeyAnalysis() {
             if (result.mode && result.modeRoot && result.mode !== "ionian" && result.mode !== "aeolian") extras.push(`${result.modeRoot} ${result.mode} feel (same notes as ${result.key} ${result.scale})`);
             if (result.progression && result.progression.text) extras.push(`chords ${result.progression.text}`);
             if (result.tuningCents) extras.push(`recording is ${Math.abs(result.tuningCents)}¢ ${result.tuningCents > 0 ? "sharp" : "flat"}`);
+            if (result.nearSet) { const nf = (result.alsoFits || []).find((f) => f.nearSet); extras.push(nf && nf.differsBy ? `not certain: plays both ${nf.differsBy.join(" and ")}` : "parts of the beat sit in a neighbouring key"); }
             beatKeyStatus.textContent = (result.source === "set by you"
                 ? "Set by you in Studio • exact"
                 : result.source === "Beat Lab"

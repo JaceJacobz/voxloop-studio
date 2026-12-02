@@ -20,8 +20,7 @@
                 const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext, c = new OAC(1, 1, 44100);
                 await Promise.all(Object.keys(FILES).map(async (k) => {
                     try {
-                        const r = await fetch(FILES[k]); if (!r.ok) return;
-                        const ab = await r.arrayBuffer();
+                        const ab = typeof fetchAudio === "function" ? await fetchAudio(FILES[k]) : await (await fetch(FILES[k])).arrayBuffer();   // fetchAudio reads a packed build too (v2.27.2)
                         out[k] = await new Promise((res, rej) => { const p = c.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); });
                     } catch (e) { /* this one stays missing */ }
                 }));
@@ -40,5 +39,6 @@
         return true;
     }
     window.VLClick = { ready: load, hit, files: FILES };
-    load();                                                                    // start fetching at page load (a few KB)
+    // start fetching once the page's scripts have all run (a few KB): fetchAudio, which reads a packed build too, is defined by then (v2.27.2)
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", load, { once: true }); else load();
 })();

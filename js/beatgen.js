@@ -934,6 +934,7 @@ function applyVariety(beat, bar, tracks, present, skip) {
   });
 }
 
+const SOUND_ROLES_ALL = ["bass", "chords", "pad", "pluck", "lead", "log"];
 function songBarView(beat, bar) {
   const t = resolveTemplate(beat.genre, beat.style);
   const at = beat.sectionAt[bar];
@@ -947,6 +948,9 @@ function songBarView(beat, bar) {
   const pattern = (b % 2 === 1 && beat.patterns[sec.kind].alt) ? beat.patterns[sec.kind].alt : beat.patterns[sec.kind];
   const isFirst = b === 0, isLast = b === n - 1;
   const hasNext = at.index < beat.sections.length - 1;
+  // v2.28.0: how this boundary is announced is rolled per chorus (entrances.js); a boundary into a chorus no longer has a fixed formula
+  const entry = hasNext && typeof entranceAt === "function" ? entranceAt(beat, at.index + 1) : null;
+  const shape = sec.kind === "pre" && typeof entranceShape === "function" ? entranceShape(beat, t, at.index) : null;
 
   const tracks = {}, present = {};
   const probs = Object.assign({}, pattern.probs);
@@ -972,7 +976,19 @@ function songBarView(beat, bar) {
   let isFill = false, build = false;
   const fx = {};
 
-  if (isLast && hasNext && rules.endBuild) {
+  if (isLast && entry) {
+    const done = entranceBar(beat, t, entry, { tracks, probs, present });
+    build = done.build; isFill = done.isFill;
+    if (entry.rev) fx.reverse = true;
+    if (entry.sweep) fx.sweep = true;
+    if (done.template && t.arrangement.fills && t.arrangement.fills.length) {
+      const fills = t.arrangement.fills, fill = fills[beat.fillPick[at.index] % fills.length];
+      names.forEach(name => {
+        if (fill[name] && present[name]) { probs[name] = fill[name].slice(); tracks[name] = fill[name].map(p => (rng() < p ? 1 : 0)); }
+      });
+      isFill = true;
+    }
+  } else if (isLast && hasNext && rules.endBuild) {
     // Build-up into the next section: snare roll, and everything else drops out for the last 2 beats
     const roll16 = [0,0,0,0, 0,0,0,0, 1,0,1,0, 1,1,1,1];
     tracks.snare = roll16.slice(); probs.snare = roll16.slice(); present.snare = true;
@@ -993,12 +1009,15 @@ function songBarView(beat, bar) {
   // The stop: on the last beat before a chorus the drums, bass and chords drop out and only the light percussion
   // carries on, so the chorus hits harder. A style asks for it with stopBeforeChorus: [the tracks that stop].
   // (Not when the section already ends in a build-up with a snare roll.)
-  if (isLast && hasNext && !build && t.stopBeforeChorus && beat.sections[at.index + 1] && beat.sections[at.index + 1].kind === "chorus") {
+  if (isLast && hasNext && !build && !entry && t.stopBeforeChorus && beat.sections[at.index + 1] && beat.sections[at.index + 1].kind === "chorus") {
     t.stopBeforeChorus.forEach(name => { if (tracks[name]) for (let s = 12; s < 16; s++) tracks[name][s] = 0; });
   }
 
   // Impact + crash on the first bar of a chorus (the old rising noise riser is gone)
-  if (isFirst && sec.kind === "chorus") { fx.impact = true; fx.crash = true; tracks.kick[0] = present.kick ? 1 : 0; }
+  if (isFirst && sec.kind === "chorus") {
+    tracks.kick[0] = present.kick ? 1 : 0;
+    entranceLanding(beat, at.index, { fx, tracks, present, probs });          // v2.28.0: only the genre's own transition sounds, and not on every chorus (entrances.js)
+  }
 
   // ---- Variation: no two bars, and no two passes of the same section, are quite alike ----
   // Which time this section has come round (0 = the first verse, 1 = the second verse, ...)
@@ -1082,7 +1101,7 @@ function songBarView(beat, bar) {
   if (beat.spice) {
     const sc = {
       kind: sec.kind, b, n, bar, pass, isFirst, isLast, hasNext, nextKind: hasNext ? beat.sections[at.index + 1].kind : null, final: Boolean(sec.final),
-      build, isFill, present, tracks, probs, doubles, fx, rng, bassTones, dur: spiceDur
+      build, isFill, present, tracks, probs, doubles, fx, rng, bassTones, dur: spiceDur, entry
     };
     spiceApply(beat, sc);
     bassTones = sc.bassTones || bassTones;
@@ -1093,8 +1112,8 @@ function songBarView(beat, bar) {
   return finishView(beat, t, {
     tracks, probs, present, c1, c2, lead, leadExtra, doubles, fx, isFill, build,
     voicing, strumDown, bassTones, dur: spiceDur,
-    phraseBar: b, bars: n, barNumber: bar, dyn: rules.dyn,
-    kind: sec.kind, label: sec.label, sec: rules.sec, sectionIndex: at.index
+    phraseBar: b, bars: n, barNumber: bar, dyn: shape ? shape.dyn : rules.dyn,
+    kind: sec.kind, label: sec.label, sec: shape ? shape.sec : rules.sec, sectionIndex: at.index
   });
 }
 
@@ -1310,6 +1329,16 @@ function generatePattern(genreKey, options = {}) {
     const tonal = {};
     ["bass", "chords", "pad", "pluck", "lead", "log"].forEach(k => { tonal[k] = from.sound[k]; });
     picked = { sound: tonal, pack: Object.assign({}, from.pack, { blurb: String(from.pack.blurb || "").split(" Arrangement:")[0] }) };
+    // v2.28.0: a variation into another style or genre keeps what still belongs there; the producer re-picks only the parts that do not (soundfit.js)
+    const misfit = typeof soundMisfits === "function" ? soundMisfits(genreKey, styleId, tonal) : [];
+    if (misfit.length && typeof producerPick === "function") {
+      const remade = producerPick({
+        genre: genreKey, style: styleId, styleName: t.styleName, scale: key.scale, bpm,
+        keyName: ROOT_LABELS[key.root] + " " + (SCALE_LABELS[key.scale] || key.scale).toLowerCase(),
+        vibe: from.pack.vibe || options.vibe, keep: Object.fromEntries(SOUND_ROLES_ALL.filter(r => !misfit.includes(r) && tonal[r]).map(r => [r, tonal[r]]))
+      });
+      misfit.forEach(r => { if (remade.sound[r]) tonal[r] = remade.sound[r]; });
+    }
   } else {
     const lastSound = from && from.sound && from.genre === genreKey ? from.sound : null;
     const producerMade = producerPick({

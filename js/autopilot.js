@@ -353,7 +353,15 @@
         lines.push("Beat tempo " + (bpm ? Math.round(bpm * 10) / 10 + " BPM" : "not found") + (k ? ", key " + k.label : ", key not found") + ".");
         if (A.keyNotes && A.keyNotes.length) A.keyNotes.forEach((t) => lines.push(t));
         { const bk = S.beatKey, fits = bk && bk.source !== "set by you" && bk.source !== "Beat Lab" && Array.isArray(bk.alsoFits) ? bk.alsoFits : [];
-          if (fits.length) lines.push("Also fits: " + fits.map((f) => f.key + " " + f.scale).join(" or ") + " (the same chords read either way). I tuned so that neither " + (bk.tieNotes && bk.tieNotes.length ? "unplayed note" : "reading") + " gets pulled; tap \"Use " + fits[0].key + " " + fits[0].scale + "\" under the key if you know it is that one."); }
+          if (fits.length) {
+              const nr = fits.find((f) => f.nearSet);
+              lines.push("Also fits: " + fits.map((f) => f.key + " " + f.scale).join(" or ") + (nr ? "." : " (the same chords read either way).") + " I tuned so that neither " + (bk.tieNotes && bk.tieNotes.length ? "unplayed note" : "reading") + " gets pulled; tap \"Use " + fits[0].key + " " + fits[0].scale + "\" under the key if you know it is that one.");
+              if (nr && nr.differsBy) lines.push("Key not certain: the beat plays both " + nr.differsBy.join(" and ") + ", which belong to different keys (" + nr.key + " " + nr.scale + " sits in the other one). Sung notes on either are left where they are; I cannot hear which one you mean, so please check by ear.");
+              // Read in 12-second windows: where the beat's notes move to another key (a verse in one key, a middle in the key a fifth up)
+              const sec = Array.isArray(bk.sections) ? bk.sections : [], runs = [];
+              sec.forEach((x) => { const l = runs[runs.length - 1]; if (l && (l.set === x.setRoot || x.margin < 0.03)) l.end = x.end; else runs.push({ set: x.setRoot, start: x.start, end: x.end }); });      // a window with no clear winner joins the one before it
+              if (runs.length > 1 && runs.length <= 6) lines.push("Listening in windows of about 12 s, the beat's notes read as " + runs.map((r) => r.set + " major's notes (" + Math.round(r.start) + "-" + Math.round(r.end) + " s)").join(", then ") + ", so parts of it may sit in another key than the one shown.");
+          } }
         if (prof.voice) lines.push("Heard: " + prof.voice.label + ".");
         lines.push("Style heard in the beat: " + prof.genreId + ".");
         note("analyze", lines);
@@ -423,7 +431,10 @@
         const ranM = !A.stepAuto.mix && stM && stM.textContent !== beforeM && /complete/i.test(stM.textContent) && !$("automix-button").disabled;
         if (ranM) { note("mix", "You mixed it yourself; Autopilot kept your result."); return; }
         if (A.stepAuto.mix) {
-            const d = AD.mixDecision({ genreId: A.prof.genreId, delivery: A.prof.delivery, keyKnown: A.prof.keyKnown, vocalQuality: A.prof.vocalQuality });
+            const bkSrc = window.VLState && window.VLState.beatKey && window.VLState.beatKey.source;
+            const lowMem = typeof navigator !== "undefined" && navigator.deviceMemory ? navigator.deviceMemory <= 4 : false;
+            const d = AD.mixDecision({ genreId: A.prof.genreId, delivery: A.prof.delivery, keyKnown: A.prof.keyKnown, vocalQuality: A.prof.vocalQuality, fromBeatLab: bkSrc === "Beat Lab", lowMemory: lowMem });
+            window.VLState.autopilotFillGate = d.fillGate === "autopilot";
             setSelect("mix-style", "auto"); setSelect("mix-ambience", "auto"); setSelect("mix-resonance", "auto"); setSelect("mix-calm", "auto");
             setSelect("mix-polish", d.polish); setSelect("mix-balance", d.balance); setSelect("instrument-balance", d.instrumentBalance); setSelect("harmony-select", String(d.harmony));
             setCheck("beat-enhance", d.beatEnhance); setCheck("fill-instruments", d.fillInstruments);
@@ -431,7 +442,8 @@
         } else note("mix", "Using the mix options you chose.");
         const st = $("automix-status"); if (st) st.textContent = "";
         $("automix-button").click();
-        await waitFor(() => st && /complete|failed|error/i.test(st.textContent) && !$("automix-button").disabled, 600000, "the mix and master");
+        try { await waitFor(() => st && /complete|failed|error/i.test(st.textContent) && !$("automix-button").disabled, 600000, "the mix and master"); }
+        finally { window.VLState.autopilotFillGate = false; }
         if (/failed|error/i.test(st.textContent)) throw new Error(st.textContent);
         const S = window.VLState;
         // what the mix and master actually did (the same lines the report shows)

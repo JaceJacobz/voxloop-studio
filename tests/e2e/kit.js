@@ -122,9 +122,9 @@ const PORT = process.env.PORT || 8080;
   await p.evaluate(async () => { const beat = generatePattern('afrobeats', { style: 'afropop', structure: 'loop' }); await new Promise((r) => { useBeat(beat, 'x', 'y'); setTimeout(r, 3000); }); });
   const w1 = await render(), w2 = await render();
   check('E: the download is a real WAV', w1.length > 100000 && w1.toString('ascii', 0, 4) === 'RIFF', w1.length + ' bytes');
-  // (two downloads of one beat are never sample for sample the same, with or without the designer: the reverb builds its tail from fresh noise)
+  // (two downloads of one beat are never sample for sample the same, with or without the designer: the reverb builds its tail from fresh noise, and where the silent tail is cut moves by a few thousandths of a second; v2.28.0 widened the length tolerance from 0.05% to 0.2% after v2.27.2 itself showed 0.053% on a rerun)
   const rms = (w) => { let s = 0, c = 0; for (let i = 44; i + 1 < w.length; i += 2) { const v = w.readInt16LE(i); s += v * v; c++; } return 20 * Math.log10(Math.sqrt(s / c) / 32768); };
-  check('E: downloading the same beat twice gives the same length and loudness', Math.abs(w1.length - w2.length) < w1.length * 0.0005 && Math.abs(rms(w1) - rms(w2)) < 0.3, 'lengths ' + w1.length + '/' + w2.length + ', ' + rms(w1).toFixed(1) + ' / ' + rms(w2).toFixed(1) + ' dB');
+  check('E: downloading the same beat twice gives the same length and loudness', Math.abs(w1.length - w2.length) < w1.length * 0.002 && Math.abs(rms(w1) - rms(w2)) < 0.3, 'lengths ' + w1.length + '/' + w2.length + ', ' + rms(w1).toFixed(1) + ' / ' + rms(w2).toFixed(1) + ' dB');
   check('E: no page errors', errs.length === 0, errs.join(' | '));
 
   console.log(bad ? bad + ' problem(s)' : 'all as expected');

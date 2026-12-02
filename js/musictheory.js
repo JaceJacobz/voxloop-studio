@@ -466,6 +466,32 @@
         const margin = setScore[bestSetRoot] - Math.max(...order.slice(1).map((r) => setScore[r]));   // audio-only margin (plausibility never inflates confidence)
         const setConfidence = Math.max(0, Math.min(1, margin / 0.12));
 
+        // ---- 1c. the same reading, section by section (v2.29.3) ----
+        // One reading for the whole file hides two things a producer hears at once: a beat whose parts do not all sit in the same seven notes
+        // (an intro on other chords; a drop a fifth up), and a file whose sections lean to a neighbouring key. So the music is also read in windows,
+        // and a window "agrees" with a set when that set is (nearly) the best one for it.
+        const frameSec = HOP / sr, AGREE = opts.agreeBand != null ? opts.agreeBand : 0.05;
+        const scoresOf = (c) => { const sc = new Float64Array(12); for (let r = 0; r < 12; r++) { const m = maskOf(r, "ionian"); let inn = 0, out = 0; for (let i = 0; i < 12; i++) { if (m[i]) inn += c[i]; else out += c[i]; } sc[r] = inn - out; } return sc; };
+        const windowChroma = (a, b) => {
+            const c = new Float64Array(12); let used = 0;
+            for (let f = a; f < b; f++) { let tt = 0; for (let i = 0; i < 12; i++) tt += chromaFrames[f][i]; if (tt <= 0) continue; const nn = nrm(chromaFrames[f]); for (let i = 0; i < 12; i++) c[i] += nn[i]; used++; }
+            if (used) for (let i = 0; i < 12; i++) c[i] /= used;
+            return { c, used };
+        };
+        const agrees = (sc, G) => { let mx = -1e9; for (let r = 0; r < 12; r++) if (sc[r] > mx) mx = sc[r]; return sc[G] >= mx - AGREE; };
+        const sectionsAll = [];
+        {
+            const winF = Math.max(8, Math.round((opts.sectionSec || 12) / frameSec));
+            for (let a = 0; a < nFrames; a += winF) {
+                const b = Math.min(nFrames, a + winF);
+                if (b - a < winF * 0.5) continue;
+                const w = windowChroma(a, b);
+                if (w.used < (b - a) * 0.4) continue;
+                const sc = scoresOf(w.c); let best = 0; for (let r = 1; r < 12; r++) if (sc[r] > sc[best]) best = r;
+                let second = -1e9; for (let r = 0; r < 12; r++) if (r !== best && sc[r] > second) second = sc[r];
+                sectionsAll.push({ a, b, start: a * frameSec, end: b * frameSec, used: w.used, setRoot: best, margin: sc[best] - second, scores: sc });
+            }
+        }
         // ---- 2 + 3. for one candidate 7-note set: the chords through time (restricted to that set), then which of its seven notes is "home" ----
         const tot = (arr) => { let sum = 0; for (let i = 0; i < arr.length; i++) sum += arr[i]; return sum || 1; };
         const W = Object.assign({ bass: 1.0, chord: 1.1, support: 0.6, start: 1.2, end: 0.25, energy: 0.6, profile: 0.1, minor: 0 }, opts.weights || {});
@@ -574,6 +600,31 @@
             });
         }
 
+        // ---- 2c. neighbouring sets: one note different (v2.29.3) ----
+        // B major and F-sharp major share six notes; they differ in E against E-sharp (F). A beat that plays both (a lift to the fifth in the
+        // chorus, a borrowed chord, a recording a little off pitch) cannot be named with certainty, and a tuner that picks one of the two pulls
+        // every sung note on the other one. A neighbour set is reported when its seven notes fit the music nearly as well AND both notes that
+        // separate the two sets really sound (above the leakage floor), or when the section-by-section reading splits between them.
+        const NEAR = opts.nearBand != null ? opts.nearBand : 0.15, NEAR_PRES = opts.nearPresence != null ? opts.nearPresence : 0.10, NEAR_SPLIT = opts.nearSplit != null ? opts.nearSplit : 0.3;
+        const nearSets = [], nearDebug = [];
+        if (opts.nearSets !== false) {
+            const mTop = maskOf(bestSetRoot, "ionian");
+            for (const r of [mod12(bestSetRoot + 7), mod12(bestSetRoot + 5)]) {
+                const m = maskOf(r, "ionian"); let a = -1, b = -1;
+                for (let i = 0; i < 12; i++) { if (mTop[i] && !m[i]) a = i; if (m[i] && !mTop[i]) b = i; }
+                if (a < 0 || b < 0) continue;
+                const gap = setScore[bestSetRoot] - setScore[r];
+                // sections (12 s windows) whose own best set is r, or is the best set for the whole file
+                let nr = 0, nb = 0; sectionsAll.forEach((sc) => { if (sc.margin >= 0.03 || true) { if (sc.scores[r] > sc.scores[bestSetRoot] + 0.02) nr++; else if (sc.scores[bestSetRoot] > sc.scores[r] + 0.02) nb++; } });
+                const split = sectionsAll.length ? Math.min(nr, nb) / sectionsAll.length : 0;
+                const both = Math.min(presence[a], presence[b]);
+                nearDebug.push({ set: NOTE_NAMES[r], a: NOTE_NAMES[a], b: NOTE_NAMES[b], gap: +gap.toFixed(3), both: +both.toFixed(3), split: +split.toFixed(2), nr, nb });
+                if (tiedSets.indexOf(r) >= 0) continue;                                  // already a tie (a note nobody plays)
+                if (gap > NEAR) continue;
+                if (both >= NEAR_PRES || split >= NEAR_SPLIT) nearSets.push({ setRoot: r, a, b, gap, both, split });
+            }
+        }
+
         // The relative key (F major <-> D minor: the same seven notes). Which one is "home" is mostly a matter of where the file starts, so when
         // only the start of the file (and the end) separates the two readings, the other one is named too: the same beat in two files (a
         // video and an audio export, say) can start in different places and would otherwise come out as two different keys.
@@ -594,6 +645,39 @@
             }
         }
 
+        // Near sets: named as "also fits" (with the note that separates them), and the note only the neighbour has is left alone by the tuner.
+        const nearNotePcs = [];
+        nearSets.forEach((n) => {
+            const ev2 = evalSet(n.setRoot), c = ev2.cands[0], q = spell(c);
+            if (nearNotePcs.indexOf(n.a) < 0) nearNotePcs.push(n.a);
+            if (nearNotePcs.indexOf(n.b) < 0) nearNotePcs.push(n.b);
+            if (alsoAllowPcs.indexOf(n.b) < 0) alsoAllowPcs.push(n.b);
+            alsoFits.push({ key: NOTE_NAMES[q.root], scale: q.scale, rootPc: q.root, mode: c.mode, modeRoot: NOTE_NAMES[c.tonic], score: c.score, nearSet: true, differsBy: [NOTE_NAMES[n.a], NOTE_NAMES[n.b]] });
+        });
+
+        // A modal reading (mixolydian, dorian...) is spelled as the major key of the same seven notes. The plain major and its relative minor are
+        // the readings people mean far more often, so they are named too when the modal one tops the list.
+        if (top.mode !== "ionian" && top.mode !== "aeolian") {
+            const set7 = evals.get(bestSetRoot), pick = (mode, tonic) => set7.cands.find((c) => c.mode === mode && c.tonic === tonic);
+            [pick("aeolian", mod12(bestSetRoot + 9)), pick("ionian", bestSetRoot)].forEach((c) => {
+                if (!c || c.tonic === spellRoot && (c.mode === "ionian") === (spellScale === "Major")) return;
+                const sc2 = c.mode === "aeolian" ? "Minor" : "Major";
+                if (!alsoFits.some((f) => f.rootPc === c.tonic && f.scale === sc2)) alsoFits.unshift({ key: NOTE_NAMES[c.tonic], scale: sc2, rootPc: c.tonic, mode: c.mode, modeRoot: NOTE_NAMES[c.tonic], score: c.score, relative: true });
+            });
+            if (alsoFits.some((f) => f.relative)) relativeTie = true;
+        }
+
+        // How well the section-by-section reading agrees with the whole-file reading, and where it moves to another set
+        const sectionsOut = sectionsAll.map((sc) => ({ start: +sc.start.toFixed(1), end: +sc.end.toFixed(1), setRoot: NOTE_NAMES[sc.setRoot], margin: +sc.margin.toFixed(3), agrees: agrees(sc.scores, bestSetRoot) }));
+        const agreement = sectionsOut.length ? sectionsOut.filter((x) => x.agrees).length / sectionsOut.length : 1;
+        const keyChanges = [];
+        for (let i = 1; i < sectionsOut.length; i++) { const a = sectionsAll[i - 1], b = sectionsAll[i]; if (a.setRoot !== b.setRoot && a.margin >= 0.03 && b.margin >= 0.03) keyChanges.push({ at: sectionsOut[i].start, from: NOTE_NAMES[a.setRoot], to: NOTE_NAMES[b.setRoot] }); }
+        // Doubt is reported, never hidden: a file whose sections or neighbouring sets disagree, or whose home rests on a coin toss, is not "100% sure"
+        let confCap = 1, tonicCap = 1;
+        if (nearSets.length) { confCap = Math.min(confCap, 0.5); tonicCap = Math.min(tonicCap, 0.5); }
+        if (agreement < 0.6) { confCap = Math.min(confCap, 0.5); tonicCap = Math.min(tonicCap, 0.5); }
+        if (relativeTie) tonicCap = Math.min(tonicCap, 0.6);
+
         // chord loop in Roman numerals, relative to the detected home note and mode
         let progression = null;
         {
@@ -612,8 +696,8 @@
             scale: spellScale,
             mode: top.mode,
             modeRoot: NOTE_NAMES[top.tonic],
-            confidence: setConfidence,
-            tonicConfidence,
+            confidence: Math.min(setConfidence, confCap),
+            tonicConfidence: Math.min(tonicConfidence, tonicCap),
             score: setScore[bestSetRoot],
             margin,
             mask: maskOf(bestSetRoot, "ionian"),
@@ -633,6 +717,12 @@
             tieNotes: tieNotePcs.sort((a, b) => a - b),
             progression,
             candDebug: opts.debug ? cands.map((c) => ({ set: NOTE_NAMES[c.setRoot], t: NOTE_NAMES[c.tonic], m: c.mode, s: +c.score.toFixed(3), ev: Object.fromEntries(Object.entries(c.ev).map(([k, v]) => [k, +v.toFixed(2)])) })) : undefined,
+            nearDebug: opts.debug ? nearDebug : undefined,
+            nearSet: nearSets.length > 0,
+            nearNotes: nearNotePcs.sort((a, b) => a - b),
+            sections: sectionsOut,
+            sectionAgreement: agreement,
+            keyChanges,
             engine: "musictheory-v1"
         };
     }

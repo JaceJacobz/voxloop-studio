@@ -99,11 +99,13 @@
         for (const c of ch) for (let i = 0; i < o.length; i++) o[i] += c[i] / ch.length;
         return o;
     }
-    function filtered(x, sr, hp, lp) {
+    // (v2.26.2) filtered() and build() are generators that hand control back between their steps, so a long take (millions of samples) does not
+    // freeze the screen for seconds: buildAsync() lets the screen breathe at every pause. build() runs them in one go and gives the same numbers.
+    function* filtered(x, sr, hp, lp) {
         const u = util();
         let y = x;
-        if (hp > 20) y = u.bqRun(u.bqRun(y, u.bqCoef("hp", hp, sr, 0.7071)), u.bqCoef("hp", hp, sr, 0.7071));
-        if (lp > 0 && lp < sr * 0.45) y = u.bqRun(u.bqRun(y, u.bqCoef("lp", lp, sr, 0.7071)), u.bqCoef("lp", lp, sr, 0.7071));
+        if (hp > 20) { y = u.bqRun(y, u.bqCoef("hp", hp, sr, 0.7071)); yield; y = u.bqRun(y, u.bqCoef("hp", hp, sr, 0.7071)); yield; }
+        if (lp > 0 && lp < sr * 0.45) { y = u.bqRun(y, u.bqCoef("lp", lp, sr, 0.7071)); yield; y = u.bqRun(y, u.bqCoef("lp", lp, sr, 0.7071)); yield; }
         return y;
     }
     // read x at a fractional position
@@ -114,7 +116,7 @@
      * opts.keepLength: cut the layer to the vocal's length (the Pipeline needs the same length as its other stems).
      * Returns { channels:[L,R] } — a layer to ADD to the vocal bus (levels are "dB below the voice").
      */
-    function build(channels, sr, p, halo, opts) {
+    function* buildSteps(channels, sr, p, halo, opts) {
         if (!ready()) throw new Error("VLFx is not loaded");
         opts = opts || {};
         const m = monoOf(channels), N = m.length;
@@ -123,36 +125,42 @@
         const L = new Float32Array(len), R = new Float32Array(len);
 
         if (p.dblOn) {
-            const x = filtered(m, sr, 140, p.dblLp);
+            const x = yield* filtered(m, sr, 140, p.dblLp);
             const g = lin(-p.dblBelow) * 0.75;
             // two imperfect copies: slow drift in delay = a few cents of pitch wander, plus a hair of timing looseness
             const voices = [{ d: p.dblDelay, f: 0.37, ph: 0.4, side: 0 }, { d: p.dblDelay * 1.37, f: 0.53, ph: 2.1, side: 1 }];
-            voices.forEach((v) => {
+            for (const v of voices) {
                 const base = (v.d / 1000) * sr;
                 const depth = Math.min(0.004 * sr, (p.dblDrift / 1200 * Math.LN2) / (2 * Math.PI * v.f) * sr);
                 const w = 2 * Math.PI * v.f / sr;
                 let walk = 0, seed = 1234 + v.side * 77;
                 for (let i = 0; i < len; i++) {
-                    if (i % 64 === 0) { seed = (seed * 16807) % 2147483647; walk = walk * 0.995 + ((seed / 2147483647) * 2 - 1) * 0.02 * sr / 1000; }   // timing looseness, about ±1 ms
+                    if (i % 64 === 0) { seed = (seed * 16807) % 2147483647; walk = walk * 0.995 + ((seed / 2147483647) * 2 - 1) * 0.02 * sr / 1000; if ((i & 262143) === 0) yield; }   // timing looseness, about ±1 ms
                     const s = at(x, i - (base + depth * Math.sin(w * i + v.ph) + walk)) * g;
                     if (v.side === 0) { L[i] += s; R[i] += s * 0.25; } else { R[i] += s; L[i] += s * 0.25; }
                 }
-            });
+            }
         }
 
         if (p.echoOn) {
-            const x = filtered(m, sr, 350, p.echoLp);
+            const x = yield* filtered(m, sr, 350, p.echoLp);
             const g = lin(-p.echoBelow), d = Math.round(p.echoTime / 1000 * sr);
-            for (let i = d; i < len; i++) { const s = (i - d) < N ? x[i - d] * g : 0; R[i] += s * 0.8; L[i] += s * 0.35; }     // one tap, leaning right, no feedback
+            for (let i = d; i < len; i++) { const s = (i - d) < N ? x[i - d] * g : 0; R[i] += s * 0.8; L[i] += s * 0.35; if ((i & 1048575) === 0) yield; }     // one tap, leaning right, no feedback
         }
 
         if (halo && p.halo && p.halo !== "off") {
-            const hm = filtered(monoOf(halo), sr, 500, p.haloLp);
+            const hm = yield* filtered(monoOf(halo), sr, 500, p.haloLp);
             const g = lin(-p.haloBelow), d = Math.round(p.haloHaas / 1000 * sr);
-            for (let i = 0; i < len && i < hm.length; i++) { L[i] += hm[i] * g * 0.7; if (i >= d) R[i] += hm[i - d] * g; }       // a few ms of width so it floats
+            for (let i = 0; i < len && i < hm.length; i++) { L[i] += hm[i] * g * 0.7; if (i >= d) R[i] += hm[i - d] * g; if ((i & 1048575) === 0) yield; }       // a few ms of width so it floats
         }
         return { channels: [L, R] };
     }
+    function build(channels, sr, p, halo, opts) { const g = buildSteps(channels, sr, p, halo, opts); let r; while (!(r = g.next()).done); return r.value; }
+    async function buildAsync(channels, sr, p, halo, opts) {
+        const g = buildSteps(channels, sr, p, halo, opts); let r;
+        while (!(r = g.next()).done) { if (root.VLYield) await root.VLYield(); }
+        return r.value;
+    }
 
-    root.VLResonance = { plan, build, ready, DEGREES };
+    root.VLResonance = { plan, build, buildAsync, ready, DEGREES };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -246,7 +246,7 @@
 
     // ------------------------------------------------------------------ Auto-ride: even out loud and quiet phrases
     function autoRide(lane, redraw) {
-        const B = window.VLBrain;
+        const B = window.VLBrain, P = window.VLPassages;
         if (!B) { status("fxbrain.js is not loaded"); return; }
         const clips = lane.clips.filter((c) => c.buffer);
         if (!clips.length) { status("This lane has no audio yet"); return; }
@@ -258,15 +258,19 @@
                 const a = Math.floor(p.start * sr), b = Math.min(m.length, Math.floor(p.end * sr));
                 let s = 0; for (let i = a; i < b; i++) s += m[i] * m[i];
                 const db = 10 * Math.log10(Math.max(1e-12, s / Math.max(1, b - a)));
-                rides.push({ t0: c.start + p.start, t1: c.start + p.end, db });
+                // v2.26.0: a hum (marked by Autopilot, or heard as one: closed sound, no bright consonants) is a soft texture, never a phrase to lift
+                const hum = !!c.humPart || !!(P && P.humScore && (() => { const h = P.humScore(m, sr, p.start, p.end); return h.hf2 <= P.HUM_HF_DB - 8 && h.mod <= 0.55; })());       // (heard as one only when it is clearly closed: a dark sung phrase must still be evened out)
+                rides.push({ t0: c.start + p.start, t1: c.start + p.end, db, hum, marked: !!c.humPart });
             });
         });
         if (rides.length < 2) { status("Not enough separate phrases to even out"); return; }
-        const target = rides.reduce((t, r) => t + r.db, 0) / rides.length;      // aim for the average phrase loudness
+        const sung = rides.filter((r) => !r.hum), basis = sung.length >= 2 ? sung : rides;           // the hum does not pull the average down
+        const target = basis.reduce((t, r) => t + r.db, 0) / basis.length;      // aim for the average phrase loudness
         const list = [];
         let moved = 0, up = 0, down = 0;
         rides.forEach((r) => {
-            const off = clamp((target - r.db) * 0.7, -4, 4);
+            let off = clamp((target - r.db) * 0.7, -4, 4);
+            if (r.hum) off = Math.min(0, r.marked && sung.length >= 2 ? clamp((target - 6 - r.db) * 0.7, -4, 4) : off);     // a hum may be eased down, never lifted
             if (Math.abs(off) < 0.8) return;
             moved++; if (off > 0) up++; else down++;
             const v = Math.round(off * 2) / 2;

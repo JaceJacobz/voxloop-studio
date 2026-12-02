@@ -209,13 +209,19 @@
         // vocal level against the beat: rap and trap sit the voice forward, R&B and dense beats let it blend
         let balance = rapped || genre === "rap" || genre === "trap" ? "forward" : genre === "rnb" ? "balanced" : "balanced";
         if (c.vocalQuality != null && c.vocalQuality < 0.45) { balance = "balanced"; why.push("Voice level kept balanced because the take is rough: pushing it forward would show the flaws."); }
-        const beatEnhance = true, fill = false;                                         // filling in missing instruments rewrites the beat: only on request
+        const beatEnhance = true;
+        // Missing instruments (v2.29.0): Autopilot now lets the producer's check run (fill.js listens, fillbrain.js decides). It adds a part only when
+        // this genre needs it, the beat has a real hole there, and the beat's rhythm grid and style are clear; otherwise nothing changes.
+        // A beat built in Beat Lab is complete by design, and a phone that is short of memory skips the extras.
+        const fill = !c.fromBeatLab && !c.lowMemory;
         // a backing harmony only suits a sung vocal with a known key
         const harmony = c.delivery === "sung" && c.keyKnown && (genre === "rnb" || genre === "afrobeats" || genre === "amapiano") ? 2 : 0;
         why.push("Polish: " + polish + " (suits " + genre + (genre === "rnb" && polish === "radio" ? ", and the take is clean enough to keep its shine" : "") + ").");
         why.push("Voice level: " + balance + ".");
         why.push(harmony ? "Added a quiet third-above harmony, because the vocal is sung in a known key." : "No added harmony: " + (rapped ? "this is a rap" : c.keyKnown ? "it does not suit this style" : "the key is not known well enough") + ".");
-        return { polish, balance, instrumentBalance: "balanced", harmony, beatEnhance, fillInstruments: fill, why };
+        why.push(fill ? "Listening for missing instruments: a part is added only if " + (genre === "universal" ? "the style is clear (it is not yet, so expect nothing)" : "this " + genre + " beat has a real hole in something the genre needs") + ", with a reason; a complete beat is left exactly as it is."
+            : c.fromBeatLab ? "No instrument check: this beat was built in Beat Lab, so it is complete by design." : "No instrument check: this device is short of memory.");
+        return { polish, balance, instrumentBalance: "balanced", harmony, beatEnhance, fillInstruments: fill, fillGate: fill ? "autopilot" : null, why };
     }
 
     /**

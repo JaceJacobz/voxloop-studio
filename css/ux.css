@@ -129,3 +129,26 @@
 .key-fits-btn.is-quiet { border-color: var(--line-strong, var(--line)); color: var(--text-2); }
 .key-fits-btn.is-quiet:hover, .key-fits-btn.is-quiet:focus-visible { background: var(--surface-3, var(--surface-2)); color: var(--text, inherit); }
 .analysis-grid > .analysis-card:has(.key-fits) { grid-column: 1 / -1; }          /* room for the sentence and the button */
+
+/* v2.26.1 — "Measure my delay" (js/latency.js): the card in Settings, and the same card in a pop-up (Vocal Sketch, the take hint) */
+.lat-card { display: grid; gap: 10px; min-width: 0; }
+.lat-big { margin: 0; font: 600 clamp(22px, 6vw, 30px)/1.2 var(--font-display, inherit); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.lat-line { margin: 0; font-size: 14px; line-height: 1.45; color: var(--text-2, inherit); }
+.lat-bad { color: var(--warn, #f0b35a); }
+.lat-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.lat-actions > button, .lat-card > button.secondary-button { flex: 1 1 160px; min-height: 48px; }
+.lat-forget { justify-self: start; min-height: 44px; padding: 0 4px; border: 0; background: none; color: var(--text-2, inherit); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; touch-action: manipulation; }
+.lat-overlay { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: flex-end; justify-content: center; background: rgba(8, 7, 14, .6); padding: 0 max(8px, env(safe-area-inset-right, 0px)) 0 max(8px, env(safe-area-inset-left, 0px)); }
+.lat-dialog { width: min(520px, 100%); max-height: min(92vh, 720px); overflow-y: auto; display: grid; gap: 12px; padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px)); border-radius: 18px 18px 0 0; background: var(--surface-2, #1b1826); border: 1px solid var(--line, rgba(255, 255, 255, .12)); color: var(--text, #eee); }
+.lat-dhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 17px; }
+.lat-x { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line, rgba(255, 255, 255, .2)); background: transparent; color: inherit; font-size: 22px; line-height: 1; cursor: pointer; }
+.lat-dbody { min-width: 0; }
+@media (min-width: 700px) { .lat-overlay { align-items: center; } .lat-dialog { border-radius: 18px; } }
+
+/* v2.27.2: Smooth listen (Beat Lab, Export tab) */
+.smooth-player { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 2px 0 6px; }
+.smooth-player[hidden] { display: none; }
+.smooth-player input[type=range] { flex: 1 1 140px; min-width: 0; }
+.smooth-player .songtime { white-space: nowrap; }
+.beatlab-smoothtip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+.beatlab-smoothtip[hidden] { display: none; }

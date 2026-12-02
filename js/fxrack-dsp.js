@@ -60,6 +60,30 @@
         return y;
     }
 
+    // Put a processed piece back into a take (v2.26.2: bake() used to do this one sample at a time, with a weight worked out for every sample,
+    // which froze the screen for about a second on a 4-minute take). Samples of the piece replace the take's inside the segment (the middle is
+    // one block copy), crossfade over `fade` samples at a cut that has audio next to it, and add on past the segment (a reverb tail).
+    // rc: the take's channel (already holds the old audio), oc: the processed piece, s0: where it starts in the take, segLen: how much of the
+    // take it replaces, outLen: how long the piece is, n0: the take's old length, fade: crossfade length in samples.
+    function mixInto(rc, oc, s0, segLen, outLen, n0, fade) {
+        const startFade = s0 > 0, endFade = s0 + segLen < n0;
+        const mid0 = Math.min(startFade ? Math.min(fade, segLen) : 0, outLen);
+        let mid1 = endFade ? Math.max(mid0, segLen - fade + 1) : segLen;
+        mid1 = Math.max(mid0, Math.min(mid1, segLen, outLen));
+        const one = (i) => {
+            const idx = s0 + i;
+            if (i < segLen) {
+                let w = 1;
+                if (startFade && i < fade) w = i / fade;
+                else if (i > segLen - fade && endFade) w = (segLen - i) / fade;
+                rc[idx] = rc[idx] * (1 - w) + oc[i] * w;
+            } else rc[idx] += oc[i];
+        };
+        for (let i = 0; i < mid0; i++) one(i);
+        if (mid1 > mid0) rc.set(oc.subarray(mid0, mid1), s0 + mid0);
+        for (let i = mid1; i < outLen; i++) one(i);
+    }
+
     // ---------- run native Web Audio nodes offline ----------
     async function runOffline(channels, sr, tailSec, outCh, build) {
         const n0 = channels[0].length, n = n0 + Math.max(0, Math.round(tailSec * sr));
@@ -83,8 +107,10 @@
     function createTasks(engine) {
         const clampL = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
         return {
+            // a.track = { midi, hop }: the pitch track of this very audio from an earlier "analyze". Reading the pitch off the audio is the slow
+            // part, and it comes out the same every time, so a second look (another key, the note planner) reuses it instead of redoing it (v2.26.2).
             analyze(a) {
-                const track = engine.trackClean(a.mono, a.sr);
+                const track = a.track ? { sampleRate: a.sr, hop: a.track.hop, midi: a.track.midi } : engine.trackClean(a.mono, a.sr);
                 const notes = engine.segmentNotes(track.midi);
                 let stats = null;
                 try { stats = engine.measure(track, { rootPc: a.rootPc || 0, scale: a.scale || "major", refCents: a.refCents || 0 }); } catch (e) { stats = null; }
@@ -103,8 +129,20 @@
                 const frames = track.midi.length;
                 const shift = new Float32Array(frames);
                 const vf = a.variation == null ? 1 : a.variation;
-                for (const nt of notes) {
-                    const move = (a.moves && a.moves[nt.start]) || 0;     // semitones
+                // A move belongs to the note that starts on its frame. When the audio reaching the editor is not exactly the audio the notes
+                // were read from (VL Clean runs first in an Autopilot chain, a part was cut out of a take), the same note can start a frame or
+                // two away: a note then takes the nearest move that no other note has claimed, within 3 frames (v2.26.0).
+                const hand = a.moves || {}, keys = Object.keys(hand).map(Number), claimed = {}, moveOf = new Array(notes.length).fill(null);
+                notes.forEach((nt, i) => { if (hand[nt.start] !== undefined) { moveOf[i] = hand[nt.start]; claimed[nt.start] = 1; } });
+                notes.forEach((nt, i) => {
+                    if (moveOf[i] !== null) return;
+                    let best = null, bd = 4;
+                    for (const k of keys) { if (claimed[k]) continue; const d = Math.abs(k - nt.start); if (d < bd) { bd = d; best = k; } }
+                    if (best !== null) { claimed[best] = 1; moveOf[i] = hand[best]; } else moveOf[i] = 0;
+                });
+                for (let ni = 0; ni < notes.length; ni++) {
+                    const nt = notes[ni];
+                    const move = moveOf[ni] || 0;     // semitones
                     const target = nt.center + move;
                     for (let k = nt.start; k < nt.end && k < frames; k++) {
                         const m = track.midi[k];
@@ -123,6 +161,111 @@
                 const out = engine.applyShift(a.channels, mono, a.sr, track, sm, { force: false });
                 return { channels: out };
             },
+            // Where should every note sit? (v2.26.0) This is the producer's look at the Pitch editor's graph: read the notes, compare them
+            // with the beat's key, and write down a move for each note that is really in the wrong place. The Pitch editor then makes the
+            // moves, and the tuner only has the small leftovers to fix.
+            //   1. A vocal sung in another key is moved ONCE as a whole (the engine's own rule: it needs clear evidence), so the melody keeps its shape.
+            //   2. Each note then goes to its best scale note, chosen over the whole phrase so the singer's own intervals survive.
+            //   3. Notes within `leaveCents` of their target are left for the tuner; very short notes and rapped or whispered stretches are left alone;
+            //      a lone note far from its neighbours is taken as a tracking slip or a deliberate jump and left too.
+            //   4. A harmony (a.lead = the lead's final notes in this clip's time) must also make a pleasant interval with the lead: a
+            //      note that lands a second, a tritone or a seventh from the lead moves to the nearest scale note that does not.
+            // Returns moves keyed by the note's first frame (exactly what the Pitch editor's own blobs use), the notes with where they go, and
+            // how in tune the singing is before and after, so the tuner's setting can be chosen from what is really left.
+            planNotes(a) {
+                const track = a.track ? { sampleRate: a.sr, hop: a.track.hop, midi: a.track.midi } : engine.trackClean(a.mono, a.sr), hopSec = track.hop / a.sr, midi = track.midi;
+                const notes = engine.segmentNotes(midi);
+                const base = { rootPc: a.rootPc || 0, scale: a.scale || "major", alsoAllow: a.alsoAllow, refCents: a.refCents || 0, zones: a.zones, manualSemitones: 0 };
+                const mask = engine.scaleMask(base.rootPc, base.scale, base.alsoAllow), ref = base.refCents / 100;
+                const skip = a.skip || [];
+                const skipped = (nt) => { const t0 = nt.start * hopSec, t1 = nt.end * hopSec; return skip.some((z) => Math.min(t1, z.end) - Math.max(t0, z.start) > 0.5 * (t1 - t0)); };
+                const use = notes.filter((nt) => !skipped(nt));
+                const med = (v) => { if (!v.length) return NaN; const s = v.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+                const dist = (m) => Math.abs((m - ref) - engine.nearestNote(m - ref, base.rootPc, mask, false)) * 100;
+                const stats = (moveOf) => {
+                    const d = []; let k0 = 0;
+                    for (const nt of notes) { if (skipped(nt)) continue; const mv = moveOf.get(nt) || 0; for (let k = nt.start; k < nt.end && k < midi.length; k++) if (!isNaN(midi[k])) d.push(dist(midi[k] + mv)); k0++; }
+                    const within = (c) => (d.length ? 100 * d.filter((x) => x <= c).length / d.length : 0);
+                    return { voicedFrames: d.length, within10Pct: within(10), within25Pct: within(25), medianCents: d.length ? med(d) : 0 };
+                };
+                const before = stats(new Map());
+                if (use.length < (a.transpose != null ? 1 : 2)) return { moves: {}, notes: [], shift: 0, shiftInfo: null, hop: track.hop, sr: a.sr, drawn: 0, total: use.length, before, after: before, kept: 0, fixedIntervals: 0 };
+
+                // 1. one whole-vocal move, only on clear evidence
+                let shift = 0, shiftInfo = null;
+                if (a.transpose != null) shift = a.transpose;
+                else if (a.allowShift !== false) {
+                    // The engine's own rule asks for one clear winner. A melody that uses only a few notes can fit the key after two different
+                    // moves (say +1 and -4); a producer then picks the one that puts the melody's home note on the beat's own tonic. That is the
+                    // Krumhansl key profile of the beat's mode against the pitch classes that were sung, with the last note counted extra.
+                    const long = use.filter((nt) => nt.end - nt.start >= 6);
+                    if (long.length >= 6) {
+                        const fit = (sft) => { let num = 0, den = 0; for (const nt of long) { const m = nt.center - ref + sft, d = Math.abs(m - engine.nearestNote(m, base.rootPc, mask, false)) * 100, w = nt.end - nt.start; num += w * Math.exp(-Math.pow(d / 55, 2)); den += w; } return num / den; };
+                        const KP = String(base.scale).toLowerCase() === "minor" ? [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17] : [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+                        const pcw = new Array(12).fill(0); let tot = 0;
+                        long.forEach((nt, i) => { const w = (nt.end - nt.start) * (i === long.length - 1 ? 2.5 : 1), pc = ((Math.round(nt.center - ref) % 12) + 12) % 12; pcw[pc] += w; tot += w; });
+                        const home = (sft) => { let v = 0; for (let pc = 0; pc < 12; pc++) v += pcw[pc] * KP[((pc + sft - base.rootPc) % 12 + 12) % 12]; return v / (tot || 1); };
+                        const fits = {}; let bestF = -1;
+                        for (let sft = -6; sft <= 6; sft++) { fits[sft] = fit(sft); if (fits[sft] > bestF) bestF = fits[sft]; }
+                        const before0 = fits[0];
+                        if (bestF >= 0.8 && bestF - before0 >= 0.15) {
+                            let pick = null;
+                            for (let sft = -6; sft <= 6; sft++) {
+                                if (fits[sft] < bestF - 0.04) continue;
+                                if (sft === 6 && fits[-6] >= bestF - 0.04) continue;          // +6 and -6 are the same notes: one of them is enough
+                                const sc = home(sft);
+                                if (!pick || sc > pick.sc + 1e-9 || (Math.abs(sc - pick.sc) <= 1e-9 && Math.abs(sft) < Math.abs(pick.s))) pick = { s: sft, sc };
+                            }
+                            if (pick && pick.s !== 0) { shift = pick.s; shiftInfo = { s: shift, before: before0, after: fits[shift], home: pick.sc }; }
+                        }
+                    }
+                }
+
+                // 2. the best scale note for each note, over the whole phrase
+                const tg = engine.smartTargets(use, hopSec, Object.assign({}, base, { transposeTotal: shift }));
+                const minFrames = Math.max(2, Math.round(0.07 / hopSec)), leave = (a.leaveCents != null ? a.leaveCents : 22) / 100;
+                const items = use.map((nt, i) => ({ nt, i, t0: nt.start * hopSec, t1: nt.end * hopSec, from: nt.center, to: tg.targets[i], drawn: false, why: "" }));
+
+                // 4. a harmony has to fit the lead
+                let fixedIntervals = 0;
+                const lead = (a.lead || []).slice().sort((x, y) => x.t0 - y.t0);
+                if (lead.length) {
+                    const leadAt = (t0, t1) => { let acc = [], tot = 0; for (const L of lead) { const o = Math.min(t1, L.t1) - Math.max(t0, L.t0); if (o > 0.04) { acc.push([L.midi, o]); tot += o; } } if (!acc.length) return NaN; acc.sort((x, y) => x[0] - y[0]); let c = 0; for (const v of acc) { c += v[1]; if (c >= tot / 2) return v[0]; } return acc[acc.length - 1][0]; };
+                    const ok = [3, 4, 5, 7, 8, 9], soft = [2, 10];
+                    const mod12 = (v) => ((Math.round(v) % 12) + 12) % 12;
+                    items.forEach((it) => {
+                        const L = leadAt(it.t0, it.t1); if (isNaN(L)) return;
+                        const m = mod12(it.to - L), want = it.nt.center + shift;
+                        const bad = m === 1 || m === 6 || m === 11 || (soft.indexOf(m) >= 0 && Math.abs(want - it.to) > 0.25);
+                        if (!bad) return;
+                        let best = null;
+                        for (let t = Math.round(it.to - ref) - 4; t <= Math.round(it.to - ref) + 4; t++) {      // t: whole semitones in the beat's own tuning
+                            if (!mask[((t % 12) + 12) % 12]) continue;
+                            if (ok.indexOf(mod12(t + ref - L)) < 0) continue;
+                            const d = Math.abs(t + ref - want); if (!best || d < best.d) best = { t: t + ref, d };
+                        }
+                        if (best) { it.to = best.t; it.why = "interval with the lead fixed"; fixedIntervals++; }
+                    });
+                }
+
+                // 3. which moves are worth drawing
+                const moves = {}, mv = new Map(); let drawn = 0, kept = 0;
+                items.forEach((it) => {
+                    const nt = it.nt, dur = nt.end - nt.start, move = it.to - nt.center;
+                    const near = items.filter((o) => o !== it && Math.abs(o.t0 - it.t0) < 1.5).map((o) => o.from);
+                    if (dur < minFrames) { it.why = it.why || "too short: left to the tuner"; kept++; return; }
+                    if (near.length >= 3 && Math.abs(it.from - med(near)) >= 9 && dur * hopSec < 0.3) { it.why = "a lone note far from its neighbours: left as sung"; kept++; return; }
+                    if (shift === 0 && !it.why && Math.abs(move) < leave) { it.why = "already close: left to the tuner"; kept++; return; }
+                    if (Math.abs(move) < 0.005) { kept++; return; }
+                    it.drawn = true; it.move = move; moves[nt.start] = Math.round(move * 1000) / 1000; mv.set(nt, move); drawn++;
+                });
+                const after = stats(mv);
+                return {
+                    moves, shift, shiftInfo: shiftInfo && { s: shiftInfo.s, before: shiftInfo.before, after: shiftInfo.after },
+                    notes: items.map((it) => ({ t0: it.t0, t1: it.t1, from: it.from, to: it.to, drawn: it.drawn, why: it.why })),
+                    hop: track.hop, sr: a.sr, drawn, kept, total: items.length, before, after, fixedIntervals, biasCents: tg.biasCents
+                };
+            },
             harmonize(a) {
                 const r = engine.harmonize(a.channels, a.sr, a.options, function () { });
                 return { channels: r.audio.harmony };
@@ -140,22 +283,69 @@
         };
     }
 
-    let workerUrl = null;
-    function runTask(task, args) {
-        const hasEngine = typeof root.createTuneEngine === "function";
-        if (!hasEngine) return Promise.reject(new Error("pitchcorrect.js is not loaded"));
-        const copyArgs = Object.assign({}, args);
-        if (args.channels) copyArgs.channels = args.channels.map((c) => Float32Array.from(c));
-        if (args.mono) copyArgs.mono = Float32Array.from(args.mono);
+    // ---- Who may run now (v2.26.2). Every task gets its own short-lived worker, as before, but at most a few run at once, and the
+    // audio they hold at the same time is capped: a 4-minute take is about 48 MB per copy, and a phone has little memory to spare.
+    // The first in the queue goes first; a task that is bigger than the whole allowance still runs, alone. A task can be cancelled
+    // while it waits or while it runs (its worker is simply stopped), and then it rejects with an error whose .cancelled is true.
+    const sched = { running: 0, bytes: 0, queue: [], peak: 0, started: 0 };
+    function maxWorkers() {
+        const o = root.VL_TASK_CONCURRENCY; if (o > 0) return Math.floor(o);                              // a test or a power user can set this
+        const hc = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 2;
+        return hc <= 2 ? 1 : Math.min(3, hc - 1);                                                        // leave a core for the screen
+    }
+    function byteBudget() {
+        const o = root.VL_TASK_BYTES; if (o > 0) return o;
+        const dm = (typeof navigator !== "undefined" && navigator.deviceMemory) || 4;
+        return (dm <= 2 ? 96 : dm <= 4 ? 160 : 256) * 1048576;
+    }
+    function argBytes(args) {
+        let b = 0; if (args.channels) args.channels.forEach((c) => { b += c.byteLength; }); if (args.mono) b += args.mono.byteLength;
+        return b * 2;                                                                                       // the copy in the worker, and its result
+    }
+    function cancelError() { const e = new Error("Cancelled"); e.cancelled = true; return e; }
+    function admit(weight, signal) {
+        return new Promise((resolve, reject) => {
+            if (signal && signal.aborted) { reject(cancelError()); return; }
+            const job = { weight, resolve, reject, signal, onAbort: null };
+            if (signal) { job.onAbort = () => { const i = sched.queue.indexOf(job); if (i >= 0) { sched.queue.splice(i, 1); reject(cancelError()); } }; signal.addEventListener("abort", job.onAbort, { once: true }); }
+            sched.queue.push(job); drain();
+        });
+    }
+    function drain() {
+        while (sched.queue.length) {
+            const j = sched.queue[0];
+            if (sched.running > 0 && (sched.running >= maxWorkers() || sched.bytes + j.weight > byteBudget())) break;
+            sched.queue.shift(); if (j.signal && j.onAbort) j.signal.removeEventListener("abort", j.onAbort);
+            sched.running++; sched.bytes += j.weight; sched.started++; sched.peak = Math.max(sched.peak, sched.running);
+            j.resolve();
+        }
+    }
+    function release(weight) { sched.running = Math.max(0, sched.running - 1); sched.bytes = Math.max(0, sched.bytes - weight); drain(); }
 
+    let workerUrl = null;
+    // opts.signal: an AbortSignal; when it fires the task stops and rejects with .cancelled = true
+    async function runTask(task, args, opts) {
+        const hasEngine = typeof root.createTuneEngine === "function";
+        if (!hasEngine) throw new Error("pitchcorrect.js is not loaded");
+        const signal = opts && opts.signal, weight = argBytes(args);
+        await admit(weight, signal);
+        try { return await runNow(task, args, signal); } finally { release(weight); }
+    }
+    function runNow(task, args, signal) {
+        if (signal && signal.aborted) return Promise.reject(cancelError());
+        // copies for running here on the page: the engine may change what it is given. (A worker gets its own copy by itself.)
+        const copyArgs = () => { const c = Object.assign({}, args); if (args.channels) c.channels = args.channels.map((x) => Float32Array.from(x)); if (args.mono) c.mono = Float32Array.from(args.mono); if (args.track) c.track = { hop: args.track.hop, midi: Float32Array.from(args.track.midi) }; return c; };
+        // what goes to a worker: a view onto a bigger buffer would copy the whole buffer, so a slice is made compact first
+        const compact = (c) => (c.byteOffset === 0 && c.byteLength === c.buffer.byteLength ? c : Float32Array.from(c));
         const here = () => {
             const tasks = createTasks(root.createTuneEngine());
-            return Promise.resolve(tasks[task](copyArgs));
+            return Promise.resolve(tasks[task](copyArgs()));
         };
         if (typeof Worker === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) return here();
 
         return new Promise((resolve, reject) => {
-            let worker;
+            let worker, settled = false, onAbort = null;
+            const finish = (fn, v) => { if (settled) return; settled = true; if (signal && onAbort) signal.removeEventListener("abort", onAbort); try { worker && worker.terminate(); } catch (e) { /* already gone */ } fn(v); };
             try {
                 if (!workerUrl) {
                     const src = "const engine = (" + root.createTuneEngine.toString() + ")();\n" +
@@ -173,14 +363,18 @@
                 }
                 worker = new Worker(workerUrl);
             } catch (e) { here().then(resolve, reject); return; }
-            worker.onmessage = (ev) => {
-                worker.terminate();
-                if (ev.data.error) reject(new Error(ev.data.error)); else resolve(ev.data.result);
-            };
-            worker.onerror = (ev) => { worker.terminate(); here().then(resolve, reject); };
-            worker.postMessage({ task, args: copyArgs });
+            if (signal) { onAbort = () => finish(reject, cancelError()); signal.addEventListener("abort", onAbort, { once: true }); }
+            worker.onmessage = (ev) => { if (ev.data.error) finish(reject, new Error(ev.data.error)); else finish(resolve, ev.data.result); };
+            worker.onerror = () => { if (settled) return; settled = true; if (signal && onAbort) signal.removeEventListener("abort", onAbort); try { worker.terminate(); } catch (e) { /* gone */ } here().then(resolve, reject); };
+            const send = Object.assign({}, args);
+            if (args.channels) send.channels = args.channels.map(compact);
+            if (args.mono) send.mono = compact(args.mono);
+            worker.postMessage({ task, args: send });
         });
     }
+    // for tests and the diagnostics line: how many workers ran at the same time, at most
+    const schedStats = () => ({ running: sched.running, queued: sched.queue.length, peak: sched.peak, started: sched.started });
+    const schedReset = () => { sched.peak = 0; sched.started = 0; };
 
     // =====================================================================
     // SMALL DSP BUILDING BLOCKS
@@ -399,6 +593,7 @@
             S("v2", "Voice 2", HARM_OPTS, "off", { easyLabel: "Second harmony" }),
             S("v3", "Voice 3", HARM_OPTS, "off", {}),
             R("level", "Harmony level", -30, -4, 0.5, -14, " dB", { easyLabel: "How loud (under the lead)" }),
+            S("pair", "Left + right pair", ["off", "on"], "off", { easyLabel: "One voice, copied left and right" }),
             R("spread", "Stereo spread", 0, 100, 1, 70, "%", { easyLabel: "Width" }),
             R("late", "Timing offset", 0, 40, 1, 14, " ms", {}),
             R("speed", "Retune speed", 5, 120, 1, 30, " ms", {}),
@@ -408,10 +603,12 @@
         ],
         presets: {
             "Default": {}, "Third up": { v1: "3rd above", v2: "off", v3: "off" }, "Third + fifth": { v1: "3rd above", v2: "5th above", v3: "off", level: -16 },
-            "Low support": { v1: "octave below", v2: "off", v3: "off", level: -16 }, "Full stack": { v1: "3rd above", v2: "5th above", v3: "octave below", level: -17, spread: 90 }
+            "Low support": { v1: "octave below", v2: "off", v3: "off", level: -16 }, "Full stack": { v1: "3rd above", v2: "5th above", v3: "octave below", level: -17, spread: 90 }, "Pair (left + right)": { v1: "3rd above", v2: "off", v3: "off", pair: "on", level: -14, spread: 70 }
         },
         async process(ch, sr, p, env) {
-            const wanted = [p.v1, p.v2, p.v3].map((v) => HARM_STEPS[v]).filter((v) => v != null);
+            let wanted = [p.v1, p.v2, p.v3].map((v) => HARM_STEPS[v]).filter((v) => v != null);
+            // "pair": a single voice is sung twice, one copy left and one right (the second a touch later), instead of leaning to one side
+            if (p.pair === "on" && wanted.length === 1) wanted = [wanted[0], wanted[0]];
             const n = ch[0].length, dry = ch.length > 1 ? ch : [ch[0], ch[0]];
             if (!wanted.length) return { channels: [Float32Array.from(dry[0]), Float32Array.from(dry[1])], info: { note: "no voices chosen" } };
             let rootPc = 0, scale = p.scale, haveKey = true, ref = 0;
@@ -420,11 +617,12 @@
             const L = new Float32Array(n + Math.round(0.08 * sr)), Rr = new Float32Array(L.length);
             for (let i = 0; i < n; i++) { L[i] = dry[0][i]; Rr[i] = dry[1][i]; }
             const skipped = [];
-            let idx = 0;
+            let idx = 0; const made = {};
             for (const steps of wanted) {
                 let layer;
-                if (haveKey) layer = (await runTask("harmonize", { channels: ch, sr, options: { rootPc, scale, refCents: ref, degrees: steps, retuneMs: p.speed } })).channels;
-                else if (Math.abs(steps) === 7) layer = (await runTask("shiftConst", { channels: ch, sr, cents: steps > 0 ? 1200 : -1200 })).channels;
+                if (made[steps]) layer = made[steps];
+                else if (haveKey) layer = made[steps] = (await runTask("harmonize", { channels: ch, sr, options: { rootPc, scale, refCents: ref, degrees: steps, retuneMs: p.speed } })).channels;
+                else if (Math.abs(steps) === 7) layer = made[steps] = (await runTask("shiftConst", { channels: ch, sr, cents: steps > 0 ? 1200 : -1200 })).channels;
                 else { skipped.push(steps); idx++; continue; }
                 let m = mono(layer);
                 // keep it out of the lead's way: no low rumble from a part moved down, no hiss, a little later like a second take
@@ -627,6 +825,32 @@
     };
 
     // ---- Limiter ----
+    // ---- Level (a fader and a pan for a clip or a part of one) ----
+    // Autopilot uses it for the two jobs a fader does in a mix: bring a part down that would stick out (humming in an intro, a shouted
+    // line), and place a backing part left or right when there are two or more of them.
+    P.level = {
+        id: "level", name: "VL Level", cat: "Dynamics", icon: "p-level",
+        blurb: "A fader and a pan: make a clip (or part of one) quieter or louder, and place it left or right. The ends are faded a few milliseconds so nothing clicks.",
+        likeA: "Clip gain and pan",
+        easy: ["gain", "pan"],
+        params: [
+            R("gain", "Level", -30, 12, 0.5, 0, " dB", { easyLabel: "Quieter ← → louder" }),
+            R("pan", "Pan", -100, 100, 1, 0, "%", { easyLabel: "Left ← → right" }),
+            R("fade", "Soft ends", 0, 200, 1, 8, " ms", {})
+        ],
+        presets: { "Default": {}, "Quieter (-6 dB)": { gain: -6 }, "Much quieter (-10 dB)": { gain: -10 }, "Left": { pan: -60 }, "Right": { pan: 60 } },
+        process(ch, sr, p) {
+            const g = dbLin(p.gain), pan = Math.max(-1, Math.min(1, p.pan / 100)), th = (pan + 1) * Math.PI / 4;
+            const gl = pan === 0 ? 1 : Math.cos(th) * Math.SQRT2, gr = pan === 0 ? 1 : Math.sin(th) * Math.SQRT2;
+            const n = ch[0].length, A = ch[0], B = ch.length > 1 ? ch[1] : ch[0], fadeN = Math.min(n >> 1, Math.round(p.fade / 1000 * sr));
+            const l = new Float32Array(n), r = new Float32Array(n);
+            for (let i = 0; i < n; i++) {
+                let f = 1; if (fadeN) { if (i < fadeN) f = i / fadeN; else if (i > n - 1 - fadeN) f = (n - 1 - i) / fadeN; }
+                l[i] = A[i] * g * gl * f; r[i] = B[i] * g * gr * f;
+            }
+            return { channels: ch.length === 1 && pan === 0 ? [l] : [l, r] };
+        }
+    };
     P.limit = {
         id: "limit", name: "VL Limiter", cat: "Dynamics", icon: "p-limit",
         blurb: "A safety ceiling so nothing clips. Push the gain to make it louder.",
@@ -685,15 +909,16 @@
             R("spread", "Stereo spread", 0, 100, 1, 80, "%", { easyLabel: "Width" }),
             R("delay", "Offset", 8, 45, 1, 18, " ms", {}),
             R("detune", "Drift (detune)", 0, 20, 0.5, 6, " cents", {}),
-            R("tone", "Tone (high cut)", 3000, 16000, 100, 9000, " Hz", {})
+            R("tone", "Tone (high cut)", 3000, 16000, 100, 9000, " Hz", {}),
+            R("centre", "Original in the middle", 0, 100, 1, 100, "%", { easyLabel: "Keep the original in the middle" })
         ],
-        presets: { "Default": {}, "Tight": { delay: 12, detune: 4, level: -10 }, "Big chorus": { delay: 26, detune: 9, level: -6, spread: 100 } },
+        presets: { "Default": {}, "Tight": { delay: 12, detune: 4, level: -10 }, "Big chorus": { delay: 26, detune: 9, level: -6, spread: 100 }, "Left + right pair (backing part)": { centre: 0, level: -3, delay: 16, detune: 6, spread: 85 } },
         async process(ch, sr, p) {
             const voices = [{ pan: -1, d: p.delay / 1000, f: 0.31 }, { pan: 1, d: (p.delay * 1.45) / 1000, f: 0.43 }];
             const depthSec = (Math.pow(2, p.detune / 1200) - 1) * 0.5;       // small pitch drift from a slowly moving delay
             const out = await runOffline(mono(ch) ? [mono(ch)] : ch, sr, 0.06, 2, (ctx, src) => {
                 const sum = ctx.createGain();
-                const dry = ctx.createGain(); dry.gain.value = 1;
+                const dry = ctx.createGain(); dry.gain.value = (p.centre == null ? 100 : p.centre) / 100;
                 const dryPan = ctx.createStereoPanner(); dryPan.pan.value = 0;
                 src.connect(dry); dry.connect(dryPan); dryPan.connect(sum);
                 voices.forEach((v) => {
@@ -941,15 +1166,15 @@
                 if (p.halo === "octave" || !key) halo = (await runTask("shiftConst", { channels: ch, sr, cents: 1200 })).channels;
                 else halo = (await runTask("harmonize", { channels: ch, sr, options: { rootPc: key.rootPc, scale: key.scale, refCents: key.refCents || 0, degrees: RS.DEGREES[p.halo] || 2, retuneMs: 25 } })).channels;
             }
-            const layer = RS.build(ch, sr, params, halo);
+            const layer = RS.buildAsync ? await RS.buildAsync(ch, sr, params, halo) : RS.build(ch, sr, params, halo);      // (v2.26.2) hands control back along the way
             const n = layer.channels[0].length, dry = ch.length > 1 ? ch : [ch[0], ch[0]];
             const L = new Float32Array(n), Rr = new Float32Array(n);
-            for (let i = 0; i < n; i++) { L[i] = (i < dry[0].length ? dry[0][i] : 0) + layer.channels[0][i]; Rr[i] = (i < dry[1].length ? dry[1][i] : 0) + layer.channels[1][i]; }
+            for (let i = 0; i < n; i++) { L[i] = (i < dry[0].length ? dry[0][i] : 0) + layer.channels[0][i]; Rr[i] = (i < dry[1].length ? dry[1][i] : 0) + layer.channels[1][i]; if ((i & 1048575) === 0 && root.VLYield) await root.VLYield(); }
             return { channels: [L, Rr] };
         }
     };
 
-    const ORDER = ["tune", "pitchedit", "gate", "harmony", "deess", "eq", "comp", "sat", "voice", "doubler", "resonance", "crowd", "imager", "orbit", "delay", "reverb", "limit"];
+    const ORDER = ["tune", "pitchedit", "gate", "harmony", "deess", "eq", "comp", "sat", "voice", "doubler", "resonance", "crowd", "imager", "orbit", "delay", "reverb", "level", "limit"];
 
     function defaults(id) {
         const pl = P[id], o = {};
@@ -968,6 +1193,7 @@
         for (let i = 0; i < chain.length; i++) {
             const pl = chain[i];
             if (pl.bypass) continue;
+            if (env && env.signal && env.signal.aborted) { const c = new Error("Cancelled"); c.cancelled = true; throw c; }      // (v2.26.2) Cancel: stop between plugins, nothing is baked yet
             const def = P[pl.type];
             key = key + ">" + pl.type + JSON.stringify(pl.params);
             if (cache && cache[i] && cache[i].key === key) { cur = cache[i].channels; reused++; continue; }
@@ -980,5 +1206,5 @@
         return { channels: cur, reused };
     }
 
-    root.VLFx = { P, ORDER, NOTE_NAMES, SCALE_OPTS, defaults, withPreset, runChain, runTask, util: { dbLin, linDb, rms, peak, mono, copy, stereo, padTo, bqCoef, bqRun, clamp, mulberry } };
+    root.VLFx = { P, ORDER, NOTE_NAMES, SCALE_OPTS, defaults, withPreset, runChain, runTask, schedStats, schedReset, workerLimit: maxWorkers, byteBudget, util: { dbLin, linDb, rms, peak, mono, copy, stereo, padTo, bqCoef, bqRun, clamp, mulberry, mixInto } };
 })(typeof window !== "undefined" ? window : globalThis);

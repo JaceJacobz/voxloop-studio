@@ -1224,6 +1224,7 @@ function sequenceTick(time, step) {
 // Returns the audio time the first beat plays at.
 function startPlayback(fromBar, atTime) {
   if (!bootAudio()) return null;
+  if (typeof smoothPause === "function") smoothPause();                 // the smooth listen and the live player never play together
   // If a new beat was queued, use it right away
   if (pending) {
     const next = pending;
@@ -1261,14 +1262,32 @@ function stopPlayback(message) {
 
 // Why there might be no sound, in plain words. Every sound is a recording now, so if the files cannot be fetched the
 // beat is silent: most often because the page was opened from a folder (file://) instead of a web address.
+function failedSoundFiles(sound) {
+  const drumFailed = sound && sound.drums && typeof SAMPLE_FAILED !== "undefined" && drumVoices(sound.drums).some(([voice, type]) => SAMPLE_FAILED[sampleKey(sound.drums.genre, type, sound.drums[voice])]);
+  const instFailed = typeof INSTRUMENT_FAILED !== "undefined" && soundInstrumentIds(sound).some(id => instrumentInfo(id).notes.some(n => INSTRUMENT_FAILED[id + "/" + n]));
+  return Boolean(drumFailed || instFailed);
+}
+// A sound file that failed for a reason that can pass (a slow connection) is loaded again while the beat plays, up to three times,
+// and wired in when it arrives (v2.27.2). Before, it stayed silent until the page was reloaded.
+function healSounds(beat, attempt) {
+  if (attempt > 3 || !failedSoundFiles(beat.sound)) return;
+  setTimeout(() => {
+    if (current !== beat) return;
+    ensureBeatSound(beat.sound).then(() => {
+      if (current !== beat) return;
+      if (!failedSoundFiles(beat.sound)) {
+        try { engine.applySound(beat.sound); } catch (err) { console.warn(err); }
+        if (statusEl && /could not be loaded/.test(statusEl.textContent)) statusEl.textContent = "All the sounds have loaded.";
+      } else healSounds(beat, attempt + 1);
+    });
+  }, AUDIO_TUNING.forgetAfterMs + 300);
+}
 function soundProblem() {
   const sound = current && current.sound;
-  const drumFailed = sound && sound.drums && typeof SAMPLE_FAILED !== "undefined" && SAMPLE_TYPES.some(t => SAMPLE_FAILED[sampleKey(sound.drums.genre, t, sound.drums[t])]);
-  const instFailed = typeof INSTRUMENT_FAILED !== "undefined" && soundInstrumentIds(sound).some(id => instrumentInfo(id).notes.some(n => INSTRUMENT_FAILED[id + "/" + n]));
-  if (drumFailed || instFailed) {
+  if (failedSoundFiles(sound)) {
     return location.protocol === "file:"
       ? "Some sound files could not be found. Keep the whole folder together: the samples and fileaudio folders must sit next to index.html."
-      : "Some sound files could not be loaded (check your internet connection, then press New beat). The beat may be missing parts or silent.";
+      : "Some sound files could not be loaded (the connection was slow or dropped). They are being tried again; if the beat stays thin, press New beat.";
   }
   if (Tone.context.state !== "running") return "The browser is holding the audio back. Tap Play again. On a phone, also check that the silent switch is off and the volume is up.";
   return "";
@@ -1297,7 +1316,7 @@ playBtn.addEventListener("click", async () => {
     else {
       startPlayback();
       const loaded = !current.sound || (samplesReady(current.sound.drums) && instrumentsReady(current.sound));
-      const check = () => { const why = soundProblem(); if (why) statusEl.textContent = why; };
+      const check = () => { const why = soundProblem(); if (why) { statusEl.textContent = why; healSounds(current, 1); } };
       if (loaded) check(); else ensureBeatSound(current.sound).then(check);
     }
   } catch (err) {
@@ -1433,7 +1452,8 @@ function refreshSpiceUI(beat) {
   if (!line) return;
   const s = beat && beat.spice;
   line.textContent = s && typeof spiceLine === "function" ? spiceLine(beat) : "";
-  if (hint) hint.textContent = s ? [s.what, s.lift && s.lift.what, s.extra && s.extra.id !== "none" ? s.extra.what : ""].filter(Boolean).join(" ") : "";
+  const into = () => (typeof entranceLine === "function" ? entranceLine(beat) : (s.lift && s.lift.what) || "");        // v2.28.0: how each chorus is announced, chorus by chorus (entrances.js)
+  if (hint) hint.textContent = s ? [s.what, s.lift && s.lift.what, into(), s.extra && s.extra.id !== "none" ? s.extra.what : ""].filter(Boolean).join(" ") : "";
 }
 
 // "Why these sounds?": the producer's reasoning for each instrument of this beat, in plain words
@@ -1470,7 +1490,7 @@ function renderWhy(beat) {
     body.appendChild(p);
   });
   if (arr) add("why-note", "Arrangement:" + arr);
-  if (beat.spice) add("why-note", "Spice: " + [beat.spice.name + " \u2014 " + beat.spice.what, beat.spice.lift && beat.spice.lift.what, beat.spice.extra && beat.spice.extra.id !== "none" ? beat.spice.extra.what : ""].filter(Boolean).join(" "));
+  if (beat.spice) add("why-note", "Spice: " + [beat.spice.name + " \u2014 " + beat.spice.what, beat.spice.lift && beat.spice.lift.what, typeof entranceLine === "function" ? entranceLine(beat) : "", beat.spice.extra && beat.spice.extra.id !== "none" ? beat.spice.extra.what : ""].filter(Boolean).join(" "));
   tasteRow(body, beat);
 }
 
@@ -1533,6 +1553,13 @@ function refreshSoundUI(beat) {
   Object.keys(soundSelects).forEach(key => {
     const select = soundSelects[key];
     select.options[0].textContent = "Producer's pick: " + soundLabel(key, auto[key] || "");
+    // v2.28.0: the producer only picks what the genre uses (soundfit.js); anything else in the list is still yours to choose, and is marked
+    if (typeof soundFits === "function" && SOUND_FIT_ROLES.includes(key)) {
+      for (let i = 1; i < select.options.length; i++) {
+        const o = select.options[i]; if (o.dataset.label === undefined) o.dataset.label = o.textContent;
+        o.textContent = o.dataset.label + (soundFits(beat.genre, beat.style, key, o.value) ? "" : " (not usual here)");
+      }
+    }
     const custom = settings.sound[key];
     select.value = custom || "";
     select.classList.toggle("is-custom", !!custom);
@@ -1996,7 +2023,8 @@ exportBtn.addEventListener("click", async () => {
     const filename = exportFileName(current);
     downloadBlob(wav.blob, filename);
     const took = Math.max(1, Math.round((performance.now() - started) / 1000));
-    statusEl.textContent = `Saved ${filename} \u00b7 ${formatTime(wav.seconds)} \u00b7 ${(wav.bytes / 1048576).toFixed(1)} MB \u00b7 made in ${took}s`;
+    const inPreview = Boolean(window.VLArtifactSave && window.VLArtifactSave.inPreview());       // in a Claude preview the person still has to confirm the save
+    statusEl.textContent = `${inPreview ? "Made" : "Saved"} ${filename} \u00b7 ${formatTime(wav.seconds)} \u00b7 ${(wav.bytes / 1048576).toFixed(1)} MB \u00b7 made in ${took}s` + (inPreview ? ". It comes as a zip: confirm the save when asked." : "");
   } catch (err) {
     console.error(err);
     statusEl.textContent = "Could not make the download: " + err.message;
@@ -2035,7 +2063,8 @@ stemsBtn?.addEventListener("click", async () => {
     const zip = await makeZip(files);
     downloadBlob(zip, base + " - stems.zip");
     const took = Math.max(1, Math.round((performance.now() - started) / 1000));
-    statusEl.textContent = `Saved ${base} - stems.zip \u00b7 ${files.length} files \u00b7 ${(zip.size / 1048576).toFixed(1)} MB \u00b7 made in ${took}s`;
+    const inPreview = Boolean(window.VLArtifactSave && window.VLArtifactSave.inPreview());
+    statusEl.textContent = `${inPreview ? "Made" : "Saved"} ${base} - stems.zip \u00b7 ${files.length} files \u00b7 ${(zip.size / 1048576).toFixed(1)} MB \u00b7 made in ${took}s` + (inPreview ? ". Confirm the save when asked." : "");
   } catch (err) {
     console.error(err);
     statusEl.textContent = "Could not make the stems: " + err.message;
@@ -2045,6 +2074,129 @@ stemsBtn?.addEventListener("click", async () => {
     exporting = false;
   }
 });
+
+// ---------- Smooth listen (v2.27.2) ----------
+// The live player makes the sound while you listen, so a slow phone, a busy page or a preview window can make it cut, skip or bring a sound
+// late. Smooth listen renders the finished beat first (the same render as the download: drums, instruments, effects, the mix) and then plays
+// that from memory. Nothing is made while you listen. The result is kept until you change the beat, the sound, the mix or the switches.
+const smoothBtn = $("bl-smooth"), smoothBox = $("bl-smoothPlayer"), smoothPlayBtn = $("bl-smoothPlay"), smoothSeek = $("bl-smoothSeek"), smoothTimeEl = $("bl-smoothTime");
+const smooth = { buffer: null, key: "", src: null, gain: null, startedAt: 0, offset: 0, playing: false, dragging: false, timer: 0 };   // (also window.VLSmooth, for the tests)
+window.VLSmooth = smooth;
+
+// A short fingerprint of what is heard: the beat, its sound, the faders and the switches (not the auto-mix, which the render sets itself)
+function smoothSignature() {
+  try {
+    const s = currentRenderSettings();
+    const text = JSON.stringify([current, s.trim, s.masteringOn, s.vocalSpaceOn, s.sidechainOn, s.humanize, s.swing, s.flatMelody, s.masterStripDb, TRACK_ORDER.map(n => isAudible(n)), Boolean($("bl-doctorOnExport") && $("bl-doctorOnExport").checked)]);
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36) + ":" + text.length;
+  } catch (err) { return ""; }
+}
+const smoothContext = () => { const c = Tone.getContext(); return c.rawContext || c._context || c; };
+const smoothPosition = () => !smooth.buffer ? 0 : smooth.playing ? Math.min(smooth.buffer.duration, smoothContext().currentTime - smooth.startedAt) : smooth.offset;
+
+function smoothPaint() {
+  if (!smooth.buffer || !smoothBox) return;
+  const pos = smoothPosition(), total = smooth.buffer.duration;
+  smoothBox.hidden = false;
+  smoothSeek.max = String(total);
+  if (!smooth.dragging) smoothSeek.value = String(pos);
+  smoothTimeEl.textContent = formatTime(pos) + " / " + formatTime(total);
+  smoothPlayBtn.textContent = smooth.playing ? "Pause" : "Play";
+  if (!smooth.playing && smooth.timer) { clearInterval(smooth.timer); smooth.timer = 0; }
+}
+
+function smoothHalt() {                                 // stop the sound (a 20 ms fade-out, so there is no click); the position is kept by the caller
+  const src = smooth.src, gain = smooth.gain;
+  smooth.src = null; smooth.playing = false;
+  if (!src) return;
+  try {
+    const ctx = smoothContext(), now = ctx.currentTime;
+    src.onended = null;
+    gain.gain.cancelScheduledValues(now); gain.gain.setValueAtTime(gain.gain.value, now); gain.gain.linearRampToValueAtTime(0, now + 0.02);
+    src.stop(now + 0.03);
+  } catch (err) { /* already stopped */ }
+}
+
+function smoothStart(from) {
+  if (!smooth.buffer) return;
+  smoothHalt();
+  const ctx = smoothContext(), src = ctx.createBufferSource(), gain = ctx.createGain(), now = ctx.currentTime;
+  const offset = Math.max(0, Math.min(from || 0, smooth.buffer.duration - 0.1));
+  src.buffer = smooth.buffer; src.connect(gain); gain.connect(ctx.destination);
+  gain.gain.setValueAtTime(0, now); gain.gain.linearRampToValueAtTime(1, now + 0.02);       // a short fade-in, so a restart does not click
+  src.start(0, offset);
+  src.onended = () => { if (smooth.src === src) { smooth.src = null; smooth.playing = false; smooth.offset = 0; smoothPaint(); } };
+  smooth.src = src; smooth.gain = gain; smooth.startedAt = now - offset; smooth.offset = offset; smooth.playing = true;
+  smoothPaint();
+  if (!smooth.timer) smooth.timer = setInterval(smoothPaint, 200);
+}
+
+function smoothPause() {
+  if (!smooth.playing) return;
+  smooth.offset = smoothPosition();
+  smoothHalt();
+  smoothPaint();
+}
+
+smoothPlayBtn?.addEventListener("click", async () => {
+  if (!smooth.buffer) return;
+  if (smooth.playing) return smoothPause();
+  try { await Tone.start(); } catch (err) { console.warn(err); }
+  if (playing) stopPlayback("");
+  smoothStart(smooth.offset >= smooth.buffer.duration - 0.2 ? 0 : smooth.offset);
+});
+smoothSeek?.addEventListener("input", () => {
+  const to = Number(smoothSeek.value) || 0;
+  if (smooth.playing) smoothStart(to); else { smooth.offset = to; smoothPaint(); }
+});
+["pointerdown", "touchstart", "mousedown"].forEach(ev => smoothSeek?.addEventListener(ev, () => { smooth.dragging = true; }, { passive: true }));
+["pointerup", "pointercancel", "touchend", "touchcancel", "mouseup", "change", "blur"].forEach(ev => smoothSeek?.addEventListener(ev, () => { smooth.dragging = false; }, { passive: true }));
+document.addEventListener("click", e => { if (e.target.closest && e.target.closest(".mode-btn")) smoothPause(); });       // leaving Beat Lab stops it
+
+smoothBtn?.addEventListener("click", async () => {
+  if (exporting) return;
+  if (!bootAudio()) return;
+  const label = smoothBtn.textContent;
+  exporting = true;
+  smoothBtn.disabled = true; exportBtn.disabled = true; if (stemsBtn) stemsBtn.disabled = true;
+  appEl.setAttribute("inert", "");           // nothing can change the beat while it is rendered
+  try {
+    const started = performance.now();
+    await Tone.start();
+    const before = smoothSignature();
+    const reuse = !pending && smooth.buffer && before && before === smooth.key;
+    if (!reuse) {
+      smoothPause();
+      smoothBtn.textContent = "Rendering…";
+      const buffer = await renderBeatForOutput("Rendering the beat for smooth listening");
+      smooth.buffer = buffer; smooth.offset = 0; smooth.key = smoothSignature();       // (after the render: it may have taken the waiting beat)
+    }
+    if (playing) stopPlayback("");
+    smoothStart(0);
+    const took = Math.max(1, Math.round((performance.now() - started) / 1000));
+    statusEl.textContent = reuse ? "Smooth listen: playing the beat you rendered." : `Smooth listen: ${formatTime(smooth.buffer.duration)} rendered in ${took}s. It plays from memory, so it will not cut.`;
+  } catch (err) {
+    console.error(err);
+    statusEl.textContent = "Could not render the smooth listen: " + (err && err.message ? err.message : err);
+  } finally {
+    appEl.removeAttribute("inert");
+    smoothBtn.textContent = label; smoothBtn.disabled = false; exportBtn.disabled = false; if (stemsBtn) stemsBtn.disabled = false;
+    exporting = false;
+  }
+});
+
+// In a preview window (the page inside another page) the live player is the one most likely to cut, so say where the smooth one is
+try {
+  const tip = $("bl-smoothTip"), go = $("bl-smoothGo");
+  if (tip && window.top !== window.self) tip.hidden = false;
+  go?.addEventListener("click", () => {
+    const tab = document.querySelector('.blux-tab[data-tab="export"]');
+    if (tab) tab.click();
+    smoothBtn?.click();
+  });
+} catch (err) { /* cross-origin parent: no tip */ }
 
 // ---------- Your own samples ----------
 const sampleGridEl = $("bl-sampleGrid");

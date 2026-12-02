@@ -71,12 +71,12 @@ const SPICE_MAIN = {
   log:   { name: "Log drum bounce", what: () => "The log drum plays a syncopated bounce between the bass notes (the Amapiano trademark)." }
 };
 const SPICE_LIFT = {
-  reverse:  { name: "Reverse swell", what: "A reversed cymbal swells into every chorus." },
-  sweep:    { name: "Filter sweep", what: "The keys and pads close down, then burst open on the chorus." },
-  both:     { name: "Swell and sweep", what: "A reverse swell and a filter sweep into every chorus." },
-  stop:     { name: "One-beat stop", what: "Everything drops out for the last beat before the chorus, then lands together." },
-  halfstop: { name: "Two-beat stop", what: "Everything stops for the last two beats before the chorus, under a reverse swell." },
-  hush:     { name: "Hats hush", what: "The hats and percussion lay out for the last bar before the chorus, under a reverse swell." }
+  reverse:  { name: "Reverse swell", what: "Favourite way into a chorus: a reversed cymbal swell." },
+  sweep:    { name: "Filter sweep", what: "Favourite way into a chorus: the keys and pads close down, then burst open." },
+  both:     { name: "Swell and sweep", what: "Favourite way into a chorus: a reversed swell with a filter sweep." },
+  stop:     { name: "One-beat stop", what: "Favourite way into a chorus: everything drops out for the last beat, then lands together." },
+  halfstop: { name: "Two-beat stop", what: "Favourite way into a chorus: everything stops for the last two beats." },
+  hush:     { name: "Hats hush", what: "Favourite way into a chorus: the hats and percussion lay out for the last bar." }
 };
 const SPICE_EXTRA = {
   drag:    { name: "Snare drags", what: "The snare gets a quick drag (a double hit) at the end of phrases." },
@@ -147,6 +147,7 @@ function spiceRoll(genreKey, styleId, t, o) {
   const mainId = spiceWeightedPick(mains.length ? mains : ["stop"], id => (w[id] || 0.1) * avoid(recent.main, id, prev && prev.id));
 
   const liftW = { reverse: 1, sweep: 0.6, both: 0.85, stop: 0.55, halfstop: 0.35, hush: 0.45 };
+  if (typeof fxFits === "function" && !fxFits(genreKey, styleId, "reverse")) { liftW.reverse = 0; liftW.both = 0; liftW.sweep += 0.5; liftW.hush += 0.2; }   // v2.28.0: no reversed cymbal where the genre does not use one
   const fam = genreKey;
   if (fam === "trap" || fam === "afrohouse") { liftW.stop += 0.4; liftW.halfstop += 0.3; }
   if (fam === "rnb" || fam === "afrolust") { liftW.sweep += 0.4; liftW.hush += 0.2; liftW.halfstop -= 0.2; }
@@ -432,13 +433,15 @@ function spiceGhosts(c, prob, steps, count, loop) {
 // The lift into a chorus (or a bridge, now and then)
 function spiceLiftBar(beat, sp, c) {
   if (!c.hasNext || !c.isLast || !sp.lift) return false;
+  if (c.entry) return false;                                   // v2.28.0: a boundary into a chorus is planned by entrances.js (the lift is this beat's favourite way in, not a rule)
+  const rev = typeof fxFits !== "function" || fxFits(beat.genre, beat.style, "reverse");   // only where the genre uses a reversed cymbal
   let into = c.nextKind === "chorus" || (c.nextKind === "bridge" && seededRandom((sp.seed ^ 0x51ED) >>> 0)() < 0.6);
   if (c.nextKind === "verse" && c.kind === "intro") into = seededRandom((sp.seed ^ 0x77) >>> 0)() < 0.5;     // from the intro into the first verse
   if (!into) return false;
   const id = sp.lift.id, rng = c.rng;
-  if (id === "reverse" || id === "both" || id === "halfstop" || id === "hush") c.fx.reverse = true;
+  if (rev && (id === "reverse" || id === "both" || id === "halfstop" || id === "hush")) c.fx.reverse = true;
   if (id === "sweep" || id === "both" || id === "halfstop") c.fx.sweep = true;
-  if (id === "stop" && rng() < 0.6) c.fx.reverse = true;
+  if (rev && id === "stop" && rng() < 0.6) c.fx.reverse = true;
   if (c.build) return true;                                                              // the snare roll already strips the bar
   const core = ["kick", "snare", "clap", "bass", "chords", "pluck", "lead", "hat", "openhat", "rim", "bell", "perc", "shaker", "logdrum", "pad"];
   if (id === "stop") core.forEach(n => spCut(c, n, spRange(12, 16)));

@@ -83,7 +83,7 @@ function loadInstrumentNote(id, note) {
     INSTRUMENT_LOADING[key] = loadAudioBuffer(instrumentUrl(id, note))
       .then(buffer => { INSTRUMENT_BANK[key] = buffer; return buffer; })
       .catch(err => {
-        INSTRUMENT_FAILED[key] = true;
+        noteAudioFailure(INSTRUMENT_FAILED, key, err);
         console.warn("Could not load instrument note " + key + ":", err && err.message ? err.message : err);
         return null;
       })
@@ -129,7 +129,7 @@ function ensureInstruments(sound) {
   ids.forEach(id => { INSTRUMENT_USED[id] = now; });
   INSTRUMENT_RECENT = [ids].concat(INSTRUMENT_RECENT).slice(0, 2);                    // this beat and the one before it
   INSTRUMENT_PINNED = INSTRUMENT_RECENT.flat();
-  ids.forEach(id => instrumentInfo(id).notes.forEach(n => work.push(loadInstrumentNote(id, n))));
+  ids.forEach(id => instrumentInfo(id).notes.forEach(n => { forgetFailedAudio(INSTRUMENT_FAILED, id + "/" + n); work.push(loadInstrumentNote(id, n)); }));
   return Promise.all(work).then(() => { trimInstrumentBank(); });
 }
 const instrumentsReady = sound => soundInstrumentIds(sound).every(instrumentReady);
@@ -142,10 +142,11 @@ const fxReady = () => FX_NAMES.every(n => FX_BANK[n] || FX_FAILED[n]);
 const FX_LOADING = {};
 function ensureFx() {
   return Promise.all(FX_NAMES.map(name => {
+    forgetFailedAudio(FX_FAILED, name);
     if (FX_BANK[name] || FX_FAILED[name]) return null;
     if (!FX_LOADING[name]) FX_LOADING[name] = loadAudioBuffer("samples/fx/" + name + ".wav")
       .then(b => { FX_BANK[name] = b; })
-      .catch(err => { FX_FAILED[name] = true; console.warn("Could not load fx " + name + ":", err.message); })
+      .catch(err => { noteAudioFailure(FX_FAILED, name, err); console.warn("Could not load fx " + name + ":", err.message); })
       .then(() => { delete FX_LOADING[name]; });
     return FX_LOADING[name];
   })).then(() => undefined);

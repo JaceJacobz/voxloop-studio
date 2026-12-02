@@ -35,8 +35,9 @@
     '<label class="vs-field vs-grow">Volume <input type="range" id="vs-vol" min="0" max="100" value="70"></label></div>',
     '<details class="vs-more"><summary>More settings</summary><div class="vs-row">',
     '<label class="vs-check"><input type="checkbox" id="vs-count" checked><span>4-beat count-in before recording</span></label>',
-    '<label class="vs-field">Delay <input type="number" id="vs-lat" min="0" max="500" step="10" value="0"> ms</label></div>',
-    '<p class="vs-note">If your voice always lands late (Bluetooth headphones), add a delay here. You can also just drag the take on the timeline.</p></details></div>',
+    '<label class="vs-field">Extra delay <input type="number" id="vs-lat" min="0" max="500" step="10" value="0"> ms</label></div>',
+    '<p class="vs-note">Voxloop already takes off the delay of your phone and earbuds. If your voice still lands late, add some here. You can also drag the take on the timeline.</p>',
+    '<p class="vs-note" id="vs-latnow"></p><div class="vs-row"><button type="button" class="vs-btn" id="vs-measure">Measure my delay</button></div></details></div>',
     '<div class="vs-card"><div class="vs-h">2 &middot; Record</div>',
     '<p class="vs-note">Use headphones so the click is not picked up by the microphone.</p>',
     '<div class="vs-row"><label class="vs-field">This is the <select id="vs-kind"></select></label>',
@@ -73,7 +74,7 @@
   const anchor = $("bl-lustGuide") || $("bl-melPanel");
   if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(panel, anchor); else document.body.appendChild(panel);
   const el = {};
-  ["bpm", "minus", "plus", "tap", "prev", "dots", "click", "vol", "count", "lat", "kind", "rec", "file", "demo", "meter", "status", "zout", "zfit", "zin", "pclick", "tlwrap", "tl", "key", "hear", "mood", "harm", "answer", "full", "genre", "style", "feel", "io", "lead", "build", "mixcard", "mixplay", "mixstop", "nudgem", "nudgep", "nudgeval", "voicelvl", "mixsave", "beatsave", "mixstatus"].forEach(k => { el[k] = $("vs-" + k); });
+  ["bpm", "minus", "plus", "tap", "prev", "dots", "click", "vol", "count", "lat", "kind", "rec", "file", "demo", "meter", "status", "zout", "zfit", "zin", "pclick", "tlwrap", "tl", "key", "hear", "mood", "harm", "answer", "full", "genre", "style", "feel", "io", "latnow", "measure", "lead", "build", "mixcard", "mixplay", "mixstop", "nudgem", "nudgep", "nudgeval", "voicelvl", "mixsave", "beatsave", "mixstatus"].forEach(k => { el[k] = $("vs-" + k); });
   el.kind.innerHTML = KINDS.map(([k, n]) => '<option value="' + k + '">' + n + "</option>").join(""); el.kind.value = "verse";
   el.feel.innerHTML = FEELS.map(([n, v]) => '<option value="' + v + '">' + n + "</option>").join(""); el.feel.value = "1";
   el.genre.innerHTML = Object.keys(TEMPLATES).map(g => '<option value="' + g + '">' + TEMPLATES[g].name + "</option>").join("");
@@ -162,6 +163,10 @@
   el.vol.addEventListener("input", () => { S.vol = el.vol.value / 100; });
   el.lat.addEventListener("change", () => { S.latency = Math.max(0, Math.min(500, Number(el.lat.value) || 0)); });
   el.count.addEventListener("change", () => { S.countIn = el.count.checked; });
+  const paintLat = () => { if (el.latnow && window.VLLatency) el.latnow.textContent = window.VLLatency.describe(); };
+  if (window.VLLatency) window.VLLatency.onChange(paintLat);
+  paintLat();
+  if (el.measure) el.measure.addEventListener("click", () => { if (window.VLLatency) window.VLLatency.openDialog(); else say("The delay test is not available in this version.", true); });
   el.pclick.addEventListener("change", () => { S.playClick = el.pclick.checked; });
   el.genre.addEventListener("change", fillStyles);
   el.style.addEventListener("change", () => { S.style = el.style.value; });
@@ -179,18 +184,32 @@
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } }); }
     catch (e) { say("The microphone is blocked. Allow it for this page in the browser settings and try again. You can still import a voice note.", true); return; }
     const c = ctx(); try { await c.resume(); } catch (e) { /* started by the tap */ }
-    const src = c.createMediaStreamSource(stream), proc = c.createScriptProcessor(4096, 1, 1), mute = c.createGain();
-    mute.gain.value = 0; src.connect(proc); proc.connect(mute); mute.connect(c.destination);
-    const chunks = []; let cap0 = null; const spb = 60 / S.bpm, kind = el.kind.value, m = mode;
+    // The same recorder Studio uses (it reports the audio-clock time of the first sample, so the delay can be taken off exactly); the old
+    // script-processor capture is only the fallback for a browser without audio worklets.
+    const trk = stream.getAudioTracks()[0];
+    let eng = null; const spb = 60 / S.bpm, kind = el.kind.value, m = mode;
+    if (window.VLDAW && window.VLDAW.api && window.VLDAW.api.makeRecEngine) { try { eng = await window.VLDAW.api.makeRecEngine(c, stream); } catch (e) { eng = null; } }
+    const src = c.createMediaStreamSource(stream), mute = c.createGain(); mute.gain.value = 0;
+    const chunks = []; let cap0 = null, proc = null, ana = null;
     const r = S.rec = { level: 0 };
-    proc.onaudioprocess = e => { const d = e.inputBuffer.getChannelData(0); if (cap0 === null) cap0 = e.playbackTime - 4096 / c.sampleRate; chunks.push(new Float32Array(d)); let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * d[i]; r.level = Math.sqrt(s / (d.length / 4)); };
+    if (eng && eng.kind === "worklet") {
+      ana = c.createAnalyser(); ana.fftSize = 512; src.connect(ana);                      // the level meter
+      const lv = new Float32Array(ana.fftSize);
+      r.poll = () => { ana.getFloatTimeDomainData(lv); let q = 0; for (let i = 0; i < lv.length; i++) q += lv[i] * lv[i]; r.level = Math.sqrt(q / lv.length); };
+    } else {
+      if (eng) { try { eng.discard(); } catch (e) { /* not started */ } eng = null; }
+      proc = c.createScriptProcessor(4096, 1, 1); src.connect(proc); proc.connect(mute); mute.connect(c.destination);
+      proc.onaudioprocess = e => { const d = e.inputBuffer.getChannelData(0); if (cap0 === null) cap0 = e.playbackTime - 4096 / c.sampleRate; chunks.push(new Float32Array(d)); let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * d[i]; r.level = Math.sqrt(s / (d.length / 4)); };
+    }
     const count = S.countIn ? 4 : 0, tStart = c.currentTime + 0.25, tBar1 = tStart + count * spb;
+    if (eng) eng.start();
     r.clock = makeClock(tStart, () => spb, 1e9, true);
     el.rec.innerHTML = "&#9632; Stop"; el.rec.classList.add("is-recording"); el.meter.hidden = false; syncLock(); tickUI();
     const label = KIND_NAME[kind].toLowerCase(), fmt = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
     const done = new Promise(resolve => {
       r.stop = () => { if (!r.over) { r.over = true; resolve(); } };
       r.timer = setInterval(() => {
+        if (r.poll) r.poll();
         const now = c.currentTime;
         if (now < tBar1) say("Get ready to " + (m === "rap" ? "rap" : "sing") + " the " + label + " ... " + Math.max(1, Math.ceil((tBar1 - now) / spb)));
         else say("Recording the " + label + " (" + fmt(now - tBar1) + "). Tap Stop when you are done.");
@@ -199,12 +218,21 @@
     });
     await done;
     clearInterval(r.timer); r.clock.stop();
-    try { proc.disconnect(); src.disconnect(); stream.getTracks().forEach(t => t.stop()); } catch (e) { /* closing */ }
-    const lat = (c.outputLatency || c.baseLatency || 0), sr = c.sampleRate;
+    // What a take loses: what was measured with "Measure my delay", else the browser's own numbers (output + input), else a wireless guess
+    const dly = window.VLLatency ? window.VLLatency.delayFor(c, { label: trk && trk.label, track: trk }) : null;
+    const lat = dly ? dly.total : (c.outputLatency || c.baseLatency || 0);
+    let rec = null;
+    if (eng) { try { rec = await eng.stop(); } catch (e) { rec = null; } }
+    try { if (proc) proc.disconnect(); if (ana) ana.disconnect(); src.disconnect(); stream.getTracks().forEach(t => t.stop()); } catch (e) { /* closing */ }
+    let sr = c.sampleRate, x = null;
+    if (rec && rec.samples && rec.samples.length && rec.firstTime != null) { x = rec.samples; cap0 = rec.firstTime; sr = rec.sampleRate; }
     S.rec = null; el.rec.innerHTML = "&#9679; Record"; el.rec.classList.remove("is-recording"); el.meter.hidden = true; syncLock();
-    if (cap0 === null || !chunks.length) { say("Nothing was recorded. Check the microphone and try again.", true); return; }
-    let n = 0; chunks.forEach(ch => { n += ch.length; }); const x = new Float32Array(n); let p = 0; chunks.forEach(ch => { x.set(ch, p); p += ch.length; });
+    if (!x) {
+      if (eng || cap0 === null || !chunks.length) { say("Nothing was recorded. Check the microphone and try again.", true); return; }
+      let n = 0; chunks.forEach(ch => { n += ch.length; }); x = new Float32Array(n); let p = 0; chunks.forEach(ch => { x.set(ch, p); p += ch.length; });
+    }
     await addTake(x, sr, { kind, mode: m, bpm: S.bpm, offset: tBar1 - cap0 + lat + S.latency / 1000, imported: false });
+    if (window.VLLatency && dly) window.VLLatency.hint(dly);
   }
   el.rec.addEventListener("click", record);
 
