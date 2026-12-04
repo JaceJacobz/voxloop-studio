@@ -23,7 +23,7 @@ const MIXDOC = {
   headroomDb: -6,          // loudest peak of the finished beat (room for a vocal)
   peakTolDb: 1,            // within this much of the target is fine
   maxLowShare: 0.60,       // most energy allowed below 150 Hz (the original genres measure 48-54%)
-  lowShareByGenre: { trap: 0.68 },   // an 808 is meant to carry more of the weight
+  lowShareByGenre: { trap: 0.68, afrobeats: 0.84 },   // an 808 is meant to carry more of the weight (Afrobeats: four real tracks have 55-85% of their energy under 150 Hz)
   lowStepDb: 1.5,          // each pass lowers the bass-heavy tracks by this much...
   maxLowTrimDb: 4.5,       // ...but never by more than this in total
   maxVocalHog: 0.40,       // a bass / keys / pad holding more than this share of 1-4 kHz is crowding the singer

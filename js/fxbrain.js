@@ -445,7 +445,7 @@
                     else say(false, "After the notes were placed, about " + Math.round(100 - w25) + "% of the singing still drifts a little inside the notes: that is the tuner's job.");
                     chain.push(mkItem("tune", {
                         key: key ? NOTE[key.rootPc] : "auto", scale: key ? key.scale : "major", speed,
-                        humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: prof.delivery === "mixed" ? 85 : 100
+                        humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: prof.delivery === "mixed" ? 85 : 100, lines: "key only"
                     }, (np && np.drawn ? "Polishes what is left after the notes were drawn: " : "Pulls the off-notes into " + keyName + " at ") + (np && np.drawn ? "pulls the small drifts into " + keyName + " at " : "") + speed + " ms. " + (speed < 15 ? "That's fast, for the modern tuned sound that suits " + (B.genre ? B.genre.label : "this beat") + "." : speed > 45 ? "That's slow so it still sounds natural." : "A middle setting that keeps it natural but clean.")));
                 }
             } else say(true, "I couldn't track enough clear notes to judge the pitch, so I left tuning off.");
@@ -689,20 +689,14 @@
         let pitch = null;
         try { pitch = await Fx.runTask("analyze", { mono: U.mono(ch), sr, rootPc: B.key ? B.key.rootPc : 0, scale: B.key ? B.key.scale : "major", refCents: B.key ? (B.key.refCents || 0) : 0 }, { signal: sig }); } catch (e) { if (e && e.cancelled) throw e; pitch = null; }
         let key = B.key || null, keyNote = "";
-        // A key the Beat Lab told us, or that YOU set in Studio, is the truth: the singing never overrules it. A key that was listened to is
-        // trusted when the listening was sure of it (v2.26.0): a vocal sung in another key is then MOVED into the beat's key (the note planner
-        // below does it), not allowed to drag the beat's key over to its own. Only an unsure reading can be second-guessed by the singing.
-        const keyIsExact = ctx.beatKeyConfidence === 1 || !!(B.source && (B.source.key === "set by you" || B.source.key === "Beat Lab"));
-        const beatTrusted = keyIsExact || (B.keyConfidence != null && B.keyConfidence >= 0.5 && !B.keyAmbiguous);
-        if (pitch && pitch.notes && pitch.notes.length >= 3) {
-            const guess = keyFromNotes(pitch.notes, pitch.hop && pitch.sr ? pitch.hop / pitch.sr : 0);
-            if (!key) { key = guess; keyNote = " (key worked out from the singing)"; }
-            else if (guess && !(guess.rootPc === key.rootPc && guess.scale === key.scale)) {
-                try {
-                    const alt = await Fx.runTask("analyze", Object.assign({ sr, rootPc: guess.rootPc, scale: guess.scale }, trackArgs(ch, pitch)), { signal: sig });
-                    if (alt.stats && pitch.stats && alt.stats.inKeyPct > pitch.stats.inKeyPct + 18 && !beatTrusted) { key = guess; keyNote = " (the vocal fits " + guess.label + " better than the beat's reading)"; pitch = alt; }
-                } catch (e) { if (e && e.cancelled) throw e; /* keep beat key */ }
-            }
+        // THE TUNE TARGET IS THE BEAT'S KEY, EVERY TIME (v2.31.1). What the singer sang never decides which notes the voice is pulled to:
+        // a vocal sung in another key is MOVED into the beat's key (the note planner below does it) or its off notes are pulled to the
+        // nearest note of the beat's key. Before, a key that was only listened (not set by you, not from the Beat Lab) could be replaced
+        // by the singing's own key when the voice fitted it 18 points better: that is gone. The singing is used for a key ONLY when the
+        // beat has none at all (a vocal alone, a beat with no readable notes): then there is no beat key to tune to, and it says so.
+        if (!key && pitch && pitch.notes && pitch.notes.length >= 3) {
+            key = keyFromNotes(pitch.notes, pitch.hop && pitch.sr ? pitch.hop / pitch.sr : 0);
+            keyNote = " (the beat has no readable key, so this was worked out from the singing)";
         }
         const prof = profileVocal(meas, pitch, { ch, sr, override: ctx.voiceOverride });
         let noise = null;
@@ -711,7 +705,7 @@
 
         // line by line (phrasebrain.js): which lines are rapped, which are sung, which use a note outside the plain key on purpose
         let lineInfo = null;
-        try { if (root.PhraseBrain && pitch && pitch.notes && key) lineInfo = root.PhraseBrain.analyze({ notes: pitch.notes, hopSec: pitch.hop / pitch.sr, key: { rootPc: key.rootPc, scale: key.scale }, refCents: key.refCents || 0, totalSec: ch[0].length / sr }); } catch (e) { lineInfo = null; }
+        try { if (root.PhraseBrain && pitch && pitch.notes && key) lineInfo = root.PhraseBrain.analyze({ notes: pitch.notes, hopSec: pitch.hop / pitch.sr, key: { rootPc: key.rootPc, scale: key.scale, alsoAllow: key.alsoAllow }, keyOnly: true, refCents: key.refCents || 0, totalSec: ch[0].length / sr }); } catch (e) { lineInfo = null; }
 
         // parts of the take that sound different (a hum, a belted note, a falsetto, a whisper)
         let passages = null;
@@ -1006,7 +1000,7 @@
                     // (a melody that was moved into the beat's key as a whole was read in the key it was SUNG in, so its "outside the key" notes say nothing)
                     const moved = p.V.notePlan && p.V.notePlan.shift;
                     if (li.summary.changedKey && !moved) { const ix = r.findings.findIndex((f) => f && /drifts more than a quarter-tone/.test(f.text || "")); if (ix >= 0) r.findings.splice(ix, 1); }
-                    r.findings.push({ ok: true, text: "Listened line by line: " + li.summary.lines + " lines" + (li.summary.rapped ? ", " + li.summary.rapped + " rapped (left as performed)" : "") + (moved ? "." : li.summary.changedKey ? ", " + li.summary.changedKey + " use notes outside the plain key on purpose, which are kept." : ", all inside the key.") });
+                    r.findings.push({ ok: true, text: "Listened line by line: " + li.summary.lines + " lines" + (li.summary.rapped ? ", " + li.summary.rapped + " rapped (left as performed)" : "") + (moved ? "." : ", every line tuned to the beat's key.") });
                 }
                 if (POL) POL.respectHandWork(r.chain, r.findings, clip);        // your own hand work stays yours; hand-fixed notes are not tuned again
                 return li;

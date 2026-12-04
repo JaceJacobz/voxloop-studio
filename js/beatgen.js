@@ -453,8 +453,9 @@ function rollPresence(t, sections) {
     // into a wall of sound as the sections repeat. The final chorus may have one more.
     const cap = t.maxLayers ? ((t.maxLayers[sec.kind] || t.maxLayers.default || 0) + (sec.final ? 1 : 0)) : 0;
     if (cap) {
+      const order = t.layerPriority || LAYER_PRIORITY;          // v2.31.0: a genre can say which layers matter most (Afrobeats keeps its percussion)
       let n = names.filter(k => presence[k]).length;
-      for (let i = LAYER_PRIORITY.length - 1; n > cap && i >= 0; i--) if (presence[LAYER_PRIORITY[i]]) { presence[LAYER_PRIORITY[i]] = false; n--; }
+      for (let i = order.length - 1; n > cap && i >= 0; i--) if (presence[order[i]]) { presence[order[i]] = false; n--; }
     }
     seen[sec.kind] = presence;
     return presence;
@@ -1296,7 +1297,7 @@ function generatePattern(genreKey, options = {}) {
   const lastDrums = from && from.sound && from.sound.drums && from.sound.drums.genre === genreKey ? from.sound.drums : null;
   const keptDrums = {};
   if (lastDrums) SAMPLE_TYPES.forEach(type => { if (keeps(_groups[type])) keptDrums[type] = lastDrums[type]; });
-  const drums = pickDrumSamples(genreKey, lastDrums, Object.assign({}, options.drums, keptDrums));
+  const drums = pickDrumSamples(genreKey, lastDrums, Object.assign({}, options.drums, keptDrums), t.kitPrefs);
   // The song form: a preset, a new random one ("auto"), or the user's own list of parts ("custom")
   let structure = _structures[options.structure] ? options.structure : "full", form = null, formSource = "preset";
   if (options.structure === "auto") { form = randomForm(); structure = "custom"; formSource = "auto"; }

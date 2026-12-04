@@ -518,7 +518,7 @@
             R("clean", "Noise cleanup", 0, 100, 1, 60, " %", { easyLabel: "Remove tuning noise" }),
             R("transpose", "Transpose", -12, 12, 1, 0, " st", {}),
             R("detune", "Detune (A = Hz)", 420, 460, 0.5, 440, " Hz", {}),
-            S("lines", "Line by line", ["auto", "off"], "auto", { easyLabel: "Allow each line's own notes" })
+            S("lines", "Line by line", ["auto", "off", "key only"], "auto", { easyLabel: "Allow each line's own notes" })
         ],
         presets: {
             "Default": {},
@@ -545,11 +545,12 @@
             };
             // Line by line: each line is checked for notes that belong to the song but not to its plain key (a blue note, a lift
             // to the 4th) and keeps them; rapped lines are left as performed. Only for a major or minor key that is known.
+            // "key only" (what Autopilot uses): rapped / mixed lines are still found, but no line keeps a note outside the beat's key.
             let lineInfo = null;
             if (p.lines !== "off" && !chromatic && (scale === "major" || scale === "minor") && root.PhraseBrain) {
                 try {
                     const a = await runTask("analyze", { mono: mono(ch), sr, rootPc, scale, refCents: options.refCents });
-                    const res = root.PhraseBrain.analyze({ notes: a.notes, hopSec: a.hop / sr, key: { rootPc, scale, alsoAllow }, refCents: options.refCents, totalSec: ch[0].length / sr });
+                    const res = root.PhraseBrain.analyze({ notes: a.notes, hopSec: a.hop / sr, key: { rootPc, scale, alsoAllow }, keyOnly: p.lines === "key only", refCents: options.refCents, totalSec: ch[0].length / sr });
                     if (res.zones.length && !res.globalMismatch && res.keyCoverage >= 0.55) { options.zones = res.zones; lineInfo = res; }
                 } catch (e) { lineInfo = null; }
             }

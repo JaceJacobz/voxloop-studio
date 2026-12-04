@@ -38,15 +38,20 @@ function sampleLabel(genre, type, n) {
 // Choose one of the SAMPLE_VARIANTS recordings for every type.
 //   avoid  : the picks of the last beat; a type never repeats its last pick (so every new beat sounds different)
 //   forced : picks the user fixed in the Sound panel, { kick: 2, ... }, which are kept
-function pickDrumSamples(genre, avoid, forced) {
+function pickDrumSamples(genre, avoid, forced, prefs) {
   const out = { genre };
   SAMPLE_TYPES.forEach(type => {
     const fixed = forced && Number.isInteger(forced[type]) ? forced[type] : 0;
     if (fixed >= 1 && fixed <= SAMPLE_VARIANTS) { out[type] = fixed; return; }
     const last = avoid && avoid.genre === genre ? avoid[type] : 0;
-    const options = [];
-    for (let n = 1; n <= SAMPLE_VARIANTS; n++) if (n !== last) options.push(n);
-    out[type] = options[Math.floor(Math.random() * options.length)];
+    // prefs (v2.31.0): a style can lean towards some of the five recordings, { kick: [w1..w5], ... }. A weight of 0 means "never".
+    const w = prefs && Array.isArray(prefs[type]) ? prefs[type] : null;
+    const options = [], weights = [];
+    for (let n = 1; n <= SAMPLE_VARIANTS; n++) if (n !== last) { const x = w && Number.isFinite(w[n - 1]) ? Math.max(0, w[n - 1]) : 1; if (x > 0) { options.push(n); weights.push(x); } }
+    if (!options.length) for (let n = 1; n <= SAMPLE_VARIANTS; n++) if (n !== last) { options.push(n); weights.push(1); }
+    let r = Math.random() * weights.reduce((a, c) => a + c, 0), i = 0;
+    while (i < options.length - 1 && r >= weights[i]) { r -= weights[i]; i++; }
+    out[type] = options[i];
   });
   return out;
 }

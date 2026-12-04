@@ -20,7 +20,7 @@ const _spiceRecent = {};                                   // "genre/style" -> w
 
 // How well each main spice suits each style (0 = never, 1 = very much). A style that is not listed uses its genre's line.
 const SPICE_WEIGHTS = {
-  "afrobeats/smooth":    "clave:1,talk:.8,ghost:.8,kick:.7,stab:.5,lazy:.5,stop:.5,bassb:.5,trip:.2,drive:.2,log:.2",
+  "afrobeats/smooth":    "clave:1,talk:.8,ghost:.8,kick:.7,stab:.5,lazy:.2,stop:.5,bassb:.5,trip:.2,drive:.2,log:.2",
   "afrobeats/afropop":   "clave:.8,talk:.7,kick:.8,ghost:.6,stab:.6,drive:.5,stop:.6,bassb:.6,trip:.3,log:.2",
   "afrobeats/afrofusion": "lazy:1,ghost:.8,talk:.7,clave:.6,stab:.6,kick:.5,stop:.5,bassb:.4,trip:.2",
   "afrobeats/afrorb":    "lazy:1,ghost:.9,talk:.5,stab:.6,stop:.4,kick:.4,clave:.4,bassb:.4",
@@ -193,7 +193,9 @@ function spiceRoll(genreKey, styleId, t, o) {
   // Feel: a few spices change the swing and the timing of the backbeat
   const baseSwing = typeof t.swing === "number" ? t.swing : 0;
   const swingDelta = { lazy: baseSwing >= 0.24 ? 0.02 + Math.random() * 0.02 : 0.04 + Math.random() * 0.04, drive: -0.02, kick: 0.01 + Math.random() * 0.02, ghost: 0.02, clave: 0.01, talk: 0.01 }[mainId];
-  const swing = swingDelta ? clampNum(Math.round((baseSwing + swingDelta) * 100) / 100, 0, 0.32) : null;
+  // A style can cap how far a spice may push the swing (swingCap): straight styles (Afrobeats) stay straight
+  const swingMax = typeof t.swingCap === "number" ? t.swingCap : 0.32;
+  const swing = swingDelta ? clampNum(Math.round((baseSwing + swingDelta) * 100) / 100, 0, swingMax) : null;
   const late = mainId === "lazy" ? { snare: p.late, clap: p.late, rim: Math.round(p.late * 0.7), kick: -2 } : null;
 
   return {
@@ -230,8 +232,9 @@ function spiceClaim(spice, presence, sections, t) {
     const cap = t.maxLayers ? ((t.maxLayers[sec.kind] || t.maxLayers.default || 0) + (sec.final ? 1 : 0)) : 0;
     if (!cap) return;
     let n = names.filter(k => pres[k]).length;
-    for (let j = LAYER_PRIORITY.length - 1; n > cap && j >= 0; j--) {
-      const k = LAYER_PRIORITY[j];
+    const order = t.layerPriority || LAYER_PRIORITY;
+    for (let j = order.length - 1; n > cap && j >= 0; j--) {
+      const k = order[j];
       if (pres[k] && !claimed.includes(k)) { pres[k] = false; n--; }
     }
   });

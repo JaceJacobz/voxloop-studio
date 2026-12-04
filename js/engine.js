@@ -117,6 +117,38 @@ class LightChorus extends Tone.ToneAudioNode {
   }
 }
 
+// Stereo width (v2.30.0). Adds extra "side" (what is different between left and right) on top of the signal and leaves the
+// middle exactly as it was, so a mono source stays where it is and only what already has some width gets wider.
+// The side is high-passed first, so the low end never leaves the centre. gain 1 = unchanged, 2 = the side twice as loud.
+class SideBoost extends Tone.ToneAudioNode {
+  constructor({ gain = 1, hp = 220 } = {}) {
+    super();
+    this.name = "SideBoost";
+    const ctx = Tone.getContext().rawContext;
+    this.input = ctx.createGain();
+    this.output = ctx.createGain();
+    this.input.channelCount = 2; this.input.channelCountMode = "explicit";
+    this.input.connect(this.output);                               // the original, untouched
+    const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
+    const sideSum = ctx.createGain(); sideSum.channelCount = 1; sideSum.channelCountMode = "explicit";
+    const fromL = ctx.createGain(), fromR = ctx.createGain();
+    fromL.gain.value = 0.5; fromR.gain.value = -0.5;               // side = (L - R) / 2
+    this.input.connect(split);
+    split.connect(fromL, 0); split.connect(fromR, 1);
+    fromL.connect(sideSum); fromR.connect(sideSum);
+    const hpf = ctx.createBiquadFilter(); hpf.type = "highpass"; hpf.frequency.value = hp; hpf.Q.value = 0.7071;
+    this.extra = ctx.createGain();                                 // (gain - 1) times the side
+    const neg = ctx.createGain(); neg.gain.value = -1;
+    sideSum.connect(hpf); hpf.connect(this.extra);
+    this.extra.connect(merge, 0, 0);                               // + side on the left
+    this.extra.connect(neg); neg.connect(merge, 0, 1);             // - side on the right
+    merge.connect(this.output);
+    const set = g => { this.extra.gain.value = Math.max(0, g - 1); };
+    set(gain);
+    this.width = { get value() { return gain; }, set value(g) { gain = g; set(g); } };
+  }
+}
+
 // A drum or percussion track that plays recordings. It owns the track's fader (volume) and keeps track of the hits
 // that are still sounding, so an open hi-hat can be cut off by a closed one and Stop can fade everything out.
 class SampleTrack extends Tone.ToneAudioNode {
@@ -279,7 +311,14 @@ function createEngine(opts = {}) {
   const masterLow = new Biquad("lowshelf", 100, { gain: 1 }).connect(masterHigh);
 
   const compressor = new Tone.Compressor({ threshold: -20, ratio: 3, attack: 0.01, release: 0.2 });
-  compressor.connect(cleanPath);
+  // Density (v2.30.0): a soft clipper behind the compressor. A style can switch it on (fx.glue.clip: the ceiling, 0 to 1, as a
+  // fraction of full scale). It rounds off the loudest peaks (the kick and snare transients) and nothing else: the Mix Doctor
+  // and the live auto-mix then raise the level until the peak is back at -6 dBFS, so the beat comes out denser and louder at
+  // the same headroom. No ceiling set = no curve = the signal passes through untouched.
+  const clipShaper = Tone.getContext().rawContext.createWaveShaper();
+  clipShaper.oversample = "2x";
+  compressor.connect(clipShaper);
+  clipShaper.connect(cleanPath.input);
 
   // A gentle high shelf ("air") ahead of the master compressor. Each genre sets its own amount (fx.air, dB; genrefeel.js):
   // R&B and Afro-Lust are dark by nature and lose their top end on a phone speaker.
@@ -303,7 +342,12 @@ function createEngine(opts = {}) {
   // ducked every time the kick hits (sidechain), and dipped around 2.5 kHz where a voice sits.
   // (vocalEQ stays a Tone.Filter: the mixer animates its gain with Tone's rampTo.)
   const vocalEQ = new Tone.Filter({ type: "peaking", frequency: 2500, Q: 0.9, gain: -3 }).connect(master);
-  const harmonyHP = new Biquad("highpass", 100).connect(vocalEQ);
+  // v2.31.0: the tone of the music bed (genre fx.bedLow / fx.bedHigh, dB; 0 = off): a low shelf (body at 150-400 Hz) and a high shelf
+  // (less at 2.5 kHz and up). Real Afrobeats keys, guitars and pads are warm and round; ours were thin and bright (1.6-6 kHz about 5 dB hotter).
+  const bedHigh = new Biquad("highshelf", 2400, { gain: 0 }).connect(vocalEQ);
+  const bedLow = new Biquad("lowshelf", 200, { gain: 0 }).connect(bedHigh);
+  const harmonyWide = new SideBoost({ gain: 1 }).connect(bedLow);       // genre fx.width: set by applyFx (1 = off)
+  const harmonyHP = new Biquad("highpass", 100).connect(harmonyWide);
   const harmonyLevel = new Tone.Gain(1).connect(harmonyHP);  // section level
   const harmonyDuck = new Tone.Gain(1).connect(harmonyLevel); // sidechain pump
 
@@ -320,25 +364,36 @@ function createEngine(opts = {}) {
   // Each track is a SampleTrack: a fader plus the hits that are still sounding. The beat decides WHICH recording
   // each track plays (E.kitSamples, filled in by applySound); a hit only picks the buffer and how hard it is played.
   const kick = new SampleTrack().connect(panFor("kick", drumBus));
-  const snare = new SampleTrack().connect(panFor("snare", drumBus));
+  // Snare and rim get a send into the shared reverb of their own (genre fx.snareVerb, 0 = none): a mono hit in a stereo room is
+  // what makes a snare wide without changing its phase when the beat is played on one speaker.
+  const snareGain = new Tone.Gain(1).connect(panFor("snare", drumBus));
+  const snareSend = new Tone.Gain(0).connect(reverbSend);
+  snareGain.connect(snareSend);
+  const snare = new SampleTrack().connect(snareGain);
 
   // Clap: a little room around it
   const clapGain = new Tone.Gain(1).connect(panFor("clap", drumBus));
   clapGain.connect(reverbSend);
   const clap = new SampleTrack().connect(clapGain);
 
-  const rim = new SampleTrack().connect(panFor("rim", drumBus));
+  const rimGain = new Tone.Gain(1).connect(panFor("rim", drumBus));
+  const rimSend = new Tone.Gain(0).connect(reverbSend);
+  rimGain.connect(rimSend);
+  const rim = new SampleTrack().connect(rimGain);
 
+  // Hi-hats, shaker and congas go through a width stage of their own (genre fx.percWidth, 1 = off); the drums that carry the
+  // weight (kick, snare, clap) and the bass stay in the middle.
+  const percWide = new SideBoost({ gain: 1, hp: 500 }).connect(master);
   // Hi-hats. The closed hat chokes the open one, like a real pedal.
-  const hatLevel = new Tone.Gain(1).connect(panFor("hat", master));
+  const hatLevel = new Tone.Gain(1).connect(panFor("hat", percWide));
   const hat = new SampleTrack().connect(hatLevel);
-  const openhatLevel = new Tone.Gain(1).connect(panFor("openhat", master));
+  const openhatLevel = new Tone.Gain(1).connect(panFor("openhat", percWide));
   const openhat = new SampleTrack().connect(openhatLevel);
 
-  const shakerLevel = new Tone.Gain(1).connect(panFor("shaker", master));
+  const shakerLevel = new Tone.Gain(1).connect(panFor("shaker", percWide));
   const shaker = new SampleTrack().connect(shakerLevel);
 
-  const percLevel = new Tone.Gain(1).connect(panFor("perc", master));
+  const percLevel = new Tone.Gain(1).connect(panFor("perc", percWide));
   const perc = new SampleTrack().connect(percLevel);
 
   const bell = new SampleTrack().connect(panFor("bell", harmonyDuck));
@@ -414,7 +469,7 @@ function createEngine(opts = {}) {
     instruments, pan, trackAnalyser, masterAnalyser,
     kick, snare, clap, rim, hat, openhat, shaker, perc, bell, bass, logdrum, chordSynth, pad, pluck, lead,
     chordFilter, padFilter, pluckFilter, leadFilter, bassDrive,
-    master, airShelf, compressor, cleanPath, masteredPath, masterLow, vocalEQ,
+    master, airShelf, compressor, cleanPath, masteredPath, masterLow, vocalEQ, harmonyWide, percWide, bedLow, bedHigh,
     sampler, reverb, reverbSend, delay, delaySend, drumBus, harmonyLevel, harmonyDuck, bassDuck,
     outGain,
     reverbDecay: opts.reverbDecay || 2.5, masteringOn: false
@@ -435,11 +490,8 @@ function createEngine(opts = {}) {
     });
     // This beat's own mix: the drum bus drive and glue now; reverb, delay and air are applied with the style's fx (applyFx)
     E.mix = typeof kitMixValues === "function" ? kitMixValues(sound.mix) : null;
-    const mixOn = !!sound.mix;
-    safe(() => {
-      drumDrive.wet.value = 0.12 + (mixOn ? E.mix.dd : 0);
-      drumComp.threshold.value = -16 + (mixOn ? E.mix.gl : 0);
-    });
+    E.mixOn = !!sound.mix;
+    applyGlue();
     if ((drums && !samplesReady(drums)) || !instrumentsReady(sound) || !fxReady()) {
       // At most 3 tries per sound, a pause between them: a file that never loads must not make this loop for ever
       const tries = sound === E.soundTried ? (E.soundTries || 0) + 1 : 1;
@@ -487,6 +539,31 @@ function createEngine(opts = {}) {
     });
   };
 
+  // Drum-bus drive, drum glue and the master compressor: the engine's defaults, plus this beat's own drum mix (kitdesign.js: dd, gl)
+  // and the style's density (fx.glue, v2.30.0). Either one can arrive first, so both are kept and the result is worked out here.
+  //   fx.glue = { drumDrive, drumThr, drumRatio, drumAttack, masterThr, masterRatio, masterAttack, masterRelease, clip }  (left out = the defaults below)
+  const applyGlue = () => safe(() => {
+    const gl = E.glueFx || {}, own = E.mixOn && E.mix ? E.mix : { dd: 0, gl: 0 };
+    drumDrive.wet.value = (gl.drumDrive !== undefined ? gl.drumDrive : 0.12) + own.dd;
+    drumComp.threshold.value = (gl.drumThr !== undefined ? gl.drumThr : -16) + own.gl;
+    drumComp.ratio.value = gl.drumRatio !== undefined ? gl.drumRatio : 3;
+    drumComp.attack.value = gl.drumAttack !== undefined ? gl.drumAttack : 0.02;
+    compressor.threshold.value = gl.masterThr !== undefined ? gl.masterThr : -20;
+    compressor.ratio.value = gl.masterRatio !== undefined ? gl.masterRatio : 3;
+    compressor.attack.value = gl.masterAttack !== undefined ? gl.masterAttack : 0.01;
+    compressor.release.value = gl.masterRelease !== undefined ? gl.masterRelease : 0.2;
+    // the soft clipper: A * tanh(x / A) (slope 1 at the bottom, ceiling A)
+    const A = gl.clip || 0;
+    if (A !== E.clipCeil) {
+      E.clipCeil = A;
+      if (A > 0 && A < 1) {
+        const n = 4096, c = new Float32Array(n);
+        for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = A * Math.tanh(x / A); }
+        clipShaper.curve = c;
+      } else clipShaper.curve = null;
+    }
+  });
+
   // Reverb and delay amounts for a style. In a live engine a new decay rebuilds the reverb tail.
   E.applyFx = (fx, bpm) => {
     if (!fx) return;
@@ -498,7 +575,15 @@ function createEngine(opts = {}) {
       delaySend.gain.value = fx.delay.send * m.dly;
       delay.feedback.value = fx.delay.feedback;
       airShelf.gain.value = (fx.air || 0) + m.air;
+      harmonyWide.width.value = fx.width || 1;
+      bedLow.gain.value = fx.bedLow || 0;
+      bedHigh.gain.value = fx.bedHigh || 0;
+      percWide.width.value = fx.percWidth || 1;
+      snareSend.gain.value = fx.snareVerb || 0;
+      rimSend.gain.value = fx.rimVerb || 0;
     });
+    E.glueFx = fx.glue || null;
+    applyGlue();
     if (bpm) E.setTempo(bpm);
   };
 
@@ -506,9 +591,9 @@ function createEngine(opts = {}) {
   E.setTempo = bpm => { safe(() => { delay.delayTime.value = (60 / bpm) * 0.75; }); };
 
   E.setMastering = (on, immediately) => {
-    const unlink = () => { try { compressor.disconnect(masterLow); } catch (err) { /* it was not connected */ } };
+    const unlink = () => { try { clipShaper.disconnect(masterLow.input); } catch (err) { /* it was not connected */ } };
     E.masteringOn = on;
-    if (on) compressor.connect(masterLow);
+    if (on) clipShaper.connect(masterLow.input);
     if (immediately) {
       cleanPath.gain.value = on ? 0 : 1;
       masteredPath.gain.value = on ? 1 : 0;

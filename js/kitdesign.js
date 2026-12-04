@@ -190,7 +190,12 @@ const KIT_BASE = {
   bell:    { p: [0.92, 1.10], dk: [0.10, 0.40], hi: [-1, 4] }
 };
 const KIT_LEAN = {          // per genre: ranges that replace the base ones for a type (or a "shift" in dB / ratio)
-  afrobeats: {},
+  // Afrobeats (v2.30.0): the 80s machine hats and shakers are bright; the real tracks keep almost nothing above 10 kHz
+  // v2.31.0: the snare, clap and rim sit lower in the highs (the real tracks have 1.6-6 kHz about 5 dB under ours), the kick rings a little
+  // shorter (the long 808 kicks plus the 808 bass kept the sub going without a break) and gets more drive, which adds harmonics at 100-300 Hz,
+  // where ours had a hole, and it is pitched a little lower (the real tracks have sub down at 31-45 Hz; ours stopped at about 45 Hz); the bass gets more drive for the same reason.
+  afrobeats: { kick: { p: [0.80, 0.94], dk: [0.40, 0.85], lo: [1.5, 4.5], dr: [0.20, 0.45] }, snare: { hi: [-2, 0.5] }, clap: { hi: [-2, 0.5] }, rim: { hi: [-2, 0.5] }, hat: { hi: [-3.5, -0.5] }, openhat: { hi: [-3.5, -0.5] }, shaker: { hi: [-3.5, -0.5] }, bell: { hi: [-3, 0] },
+    bass: { d: [0.08, 0.18] } },
   amapiano:  { kick: { ck: [0.15, 0.55], dk: [0.60, 1.20] }, snare: { tl: [0.05, 0.4] }, shaker: { hi: [0, 6], dk: [0.05, 0.16] } },
   afrohouse: { kick: { ck: [0.40, 0.90], dk: [0.40, 0.80] }, hat: { hi: [1, 6] }, openhat: { hi: [1, 5], dk: [0.10, 0.24] } },
   afrolust:  { kick: { ck: [0.15, 0.5] }, snare: { hi: [0, 3], tl: [0.05, 0.4] }, hat: { hi: [0, 3.5] } },
@@ -232,7 +237,8 @@ function kitDesign(genre, style, drums, seed, opts) {
     air: kitRound(range(-1, 1.5)), dd: kitRound(range(0, 0.12)), gl: kitRound(range(-2, 2)) };
   const tone = {};
   KIT_TONE_ROLES.forEach(r => { tone[r] = { f: kitRound(range(0.82, 1.22)), c: kitRound(range(-0.06, 0.14)), a: kitRound(range(0.8, 1.5)), r: kitRound(range(0.85, 1.4)) }; });
-  tone.bass = { d: kitRound(range(0, 0.12)) };
+  const bd = (lean.bass && lean.bass.d) || [0, 0.12];
+  tone.bass = { d: kitRound(range(bd[0], bd[1])) };
   out.mix = mix; out.tone = tone;
   return out;
 }

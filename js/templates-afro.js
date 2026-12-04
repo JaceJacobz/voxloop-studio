@@ -28,14 +28,27 @@
   // ===================================================================
   A.styles.smooth.sound = {
     chords: ["rhodes", "guitar", "darkKeys", "rhodes"], pad: ["warm", "airy", "strings"],
-    bass: ["pluckSub", "softSub", "sub808"], lead: ["glass", "vibes", "kalimba", "flute"], pluck: ["afroGuitar", "nylon", "kalimba", "bellPluck"],
+    bass: ["softSub", "sub808", "softSub", "sub808"], lead: ["glass", "vibes", "kalimba", "flute"], pluck: ["afroGuitar", "nylon", "kalimba", "bellPluck"],   // v2.30.0: sub basses only (the electric bass put most of its energy at 150-1000 Hz; real tracks keep ~75% under 150 Hz)
     log: ["classic"]
   };
   A.styles.afropop.sound = {
-    chords: ["rhodes", "wurli", "stab"], pad: ["warm", "airy"], bass: ["sub808", "pluckSub"],
+    chords: ["rhodes", "wurli", "stab"], pad: ["warm", "airy"], bass: ["sub808", "softSub", "sub808"],
     lead: ["glass", "vibes", "kalimba", "whistle"], pluck: ["kalimba", "bellPluck", "kora", "marimba", "afroGuitar"],
     log: ["classic"]
   };
+  // Hats and shaker (v2.30.0): they play the 3-3-2 steps (0, 3, 6 | 8, 11, 14) and the loud ones lead; whatever else
+  // plays between them is a quiet ghost. Timing is tight (real Afrobeats sits within about 12 ms of the grid).
+  const COUNT332 = [1, .42, .5, .92, .42, .5, 1, .42, 1, .42, .5, .92, .42, .5, 1, .42];
+  const COUNT332_SOFT = [.9, .5, .55, 1, .5, .55, .95, .5, .9, .5, .55, 1, .5, .55, .95, .5];
+  const sparseHats = {
+    hat:     { velocity: 0.68, variation: 0.08, ghost: 0.55, timingMs: 5, accent: COUNT332 },
+    openhat: { velocity: 0.66, variation: 0.08, ghost: 0.7,  timingMs: 5 },
+    shaker:  { velocity: 0.74, variation: 0.08, ghost: 0.55, timingMs: 6, accent: COUNT332_SOFT }
+  };
+  A.styles.smooth.humanize = human(A.humanize, sparseHats);
+  A.styles.afropop.humanize = human(A.humanize, sparseHats);
+  // (Afroswing is defined further down, so its humanize is set there)
+
   // Bass lines that sit with the 3-3-2 count and follow the chords
   A.styles.smooth.riffs = { bass: [
     RIFF("x..x ..x. ..x. ..x.", "r r 5 r 5"),
@@ -53,7 +66,7 @@
   // ---------------------------------------------------------------------
   A.styles.afrofusion = {
     name: "Afro-fusion (Alté)",
-    bpm: [86, 98], swing: 0.20, looseness: 1.4,
+    bpm: [86, 98], swing: 0.07, swingCap: 0.10, looseness: 1.1,
     scales: ["dorian", "minor", "dorian", "major"],
     progressions: {
       minor:  [[0,3,0,4], [0,6,5,6], [0,2,6,3], [0,5,3,6]],
@@ -109,7 +122,7 @@
   const FUS = A.styles.afrofusion;
   A.styles.afrorb = Object.assign({}, FUS, {
     name: "Afro R&B (sparse, sung)",
-    bpm: [92, 97], swing: 0.18, looseness: 1.2,
+    bpm: [92, 97], swing: 0.07, swingCap: 0.10, looseness: 1.0,
     scales: ["major", "major", "major", "dorian"],
     progressions: {
       major:  [[0, 4, 5, 3], [0, 5, 3, 4], [0, 3, 4, 3], [1, 4, 0, 0]],
@@ -167,7 +180,7 @@
   A.styles.afroswing = {
     stopBeforeChorus: ["kick", "snare", "clap", "bass", "logdrum", "chords", "pluck"],
     name: "Afroswing",
-    bpm: [96, 104], swing: 0.10, looseness: 0.8,
+    bpm: [96, 104], swing: 0.05, swingCap: 0.08, looseness: 0.7,
     scales: ["minor", "minor", "dorian"],
     progressions: {
       minor:  [[0,5,2,6], [0,0,5,6], [0,3,5,6], [0,6,5,4]],
@@ -185,7 +198,7 @@
     hookStyle: "bouncy", arp: "up",
     hatRoll: { prob: 0.25, steps: [7, 15], kind: "double" },
     sidechain: { harmony: 0.3, bass: 0.15, release: 0.18 },
-    gate: { bass: { max: 6 } },
+    gate: { bass: { max: 3 } },
     riffs: { bass: [
       RIFF("x..x ..x. ..x. ....", "r r 5 r"),
       RIFF("x..x ..x. x... ..x.", "r r r r 5"),
@@ -197,10 +210,12 @@
       snare: V(".... x... .... x...", ".... x... .... x..3"),
       clap:  V(".... x... .... x..."),
       rim:   V("...x ..5. ...x ..5.", "..5. .5.. ..5. .5.."),
-      hatSparse: V("x.x. x.x. x.x. x.x.", "x.xx x.x. x.xx x.x."),
-      hatFull:   V("x6x6 x6x6 x6x6 x6x7", "xx6x xx6x xx6x xx67"),
+      // v2.31.0: the steady stream of 8ths (and a 16th shaker) is gone. Afroswing keeps its trap-style roll (hatRoll, steps 7 and 15)
+      // but the hats and shaker play the 3-3-2 count like the other styles: 4-7 loud hits a bar, only quiet ghosts between.
+      hatSparse: V("x..x ..x. x..x ..x.", "x..x ..x. x..x ..x3", "x..x ..x. x.3x ..x."),
+      hatFull:   V("x..x ..x. x..x ..x.", "x..x .3x. x..x ..x.", "x..x ..x. x..x .3x3"),
       openhat: V(".... ..4. .... ..6."),
-      shaker:  V("x7x7 x7x7 x7x7 x7x7"),
+      shaker:  V("x..x ..x. x..x ..x.", "x..x ..x. x..x ..x2"),
       perc:    V("..x. ...x ..x. .x..", "x..x ..x. ..x. x..."),
       bell:    V(".... ..4. .... ...."),
       bassExtra: V(".... ...5 .... ..5."),
@@ -212,6 +227,33 @@
       pluckChorus: V("x.x. x.x. x.x. x.x5", "x.5x .x5. x.5x .x5.")
     },
     fx: { reverb: { decay: 2.2, send: 0.26 }, delay: { send: 0.26, feedback: 0.32 } }
+  };
+  A.styles.afroswing.humanize = human(A.humanize, sparseHats);
+
+  // ---------------------------------------------------------------------
+  // Which of the five drum recordings each Afrobeats style likes (v2.31.0)
+  // Before, every style drew from the same five kicks, snares, hats... at random, so Smooth, Afropop and Afroswing differed only in
+  // their notes and tempo and came out sounding alike. The weights follow what the recordings measure (samples/afrobeats/<type>/<n>.wav;
+  // lengths and centres of gravity are in the README): 0 = never, 1 = no opinion, 4 = favourite.
+  //   kick   1 TR-808 (0.17 s, pure sub)  2 TR-808K (0.62 s, a long boom)  3 RY30 (0.36 s, body near 100 Hz)  4 SP-12 (0.27 s, body near 115 Hz)  5 MPC60 (0.10 s, short thump)
+  //   snare  1 SP-12 (warm)  2 R8 (crisp)  3 MPC60 (boomy)  4 RY30 (boomy)  5 XR10 (thin, bright)
+  //   clap   1 Linn (soft)  2 TR-808  3 SP-12 (bright)  4 MPC60 (long)  5 solo clap (very short)
+  //   rim    1 Linn sidestick  2 TR-808 (dull, 10 ms)  3 HR-16 (harsh)  4 DMX  5 R8
+  //   hat    1 Linn  2 SP-12  3 MPC60  4 TR-808 (very bright)  5 R8 (dark)       openhat 1 Linn (long)  2 MPC60  3 TR-808 (short)  4 SP-12  5 TR-626
+  //   shaker 1 shaker  2 large shaker (warm)  3 HR-16  4 TR-727 maracas (short)  5 cabasa      perc 1 conga  2 high bongo  3 quinto  4 tumba  5 low bongo
+  //   bell   1 cowbell  2 high agogo (bright)  3 low agogo  4 claves  5 muted cowbell
+  // ---------------------------------------------------------------------
+  A.styles.smooth.kitPrefs = {         // laid back and warm: round kicks with body, warm snare and clap, soft hats, a warm shaker, congas and a low agogo
+    kick: [2, 0, 3, 3, 1], snare: [3, 1, 2, 3, 0], clap: [3, 1, 0, 3, 1], rim: [3, 2, 0, 2, 2], hat: [3, 3, 2, 0, 3], openhat: [3, 2, 1, 2, 1],
+    shaker: [1, 4, 1, 0, 2], perc: [3, 1, 3, 3, 1], bell: [3, 0, 3, 2, 0]
+  };
+  A.styles.afropop.kitPrefs = {        // brighter and tighter: short kicks, crisp snare, bongos and brighter bells, the maracas and the cabasa
+    kick: [1, 0, 2, 3, 3], snare: [2, 3, 1, 2, 2], clap: [2, 3, 2, 1, 3], rim: [1, 1, 0, 3, 3], hat: [2, 2, 3, 0, 2], openhat: [1, 2, 3, 2, 1],
+    shaker: [3, 1, 1, 3, 3], perc: [1, 3, 1, 1, 3], bell: [1, 3, 1, 3, 2]
+  };
+  A.styles.afroswing.kitPrefs = {      // heavy and UK: the 808 kicks, boomy or snappy snares, the 808 hats and open hat, low drums
+    kick: [3, 2, 1, 1, 3], snare: [1, 3, 1, 3, 3], clap: [1, 3, 3, 1, 1], rim: [2, 2, 0, 3, 2], hat: [0, 1, 2, 4, 1], openhat: [1, 1, 4, 1, 2],
+    shaker: [1, 1, 1, 4, 1], perc: [4, 0, 2, 4, 0], bell: [1, 0, 0, 2, 3]
   };
 
   // ---------------------------------------------------------------------
@@ -279,7 +321,7 @@
   A.styles.streetpop = {
     stopBeforeChorus: ["kick", "snare", "clap", "bass", "logdrum", "chords", "pluck"],
     name: "Street-pop",
-    bpm: [102, 112], swing: 0.10, looseness: 1.3,
+    bpm: [102, 112], swing: 0.05, swingCap: 0.08, looseness: 0.9,
     scales: ["minor", "dorian", "minor"],
     progressions: {
       minor:  [[0,0,5,6], [0,5,6,6], [0,3,0,6], [0,6]],
@@ -385,6 +427,8 @@
   // soft four-on-the-floor kick, and jazzy piano. Slower than house, wider than afrobeats.
   // ===================================================================
   const ama = clone(A);
+  // v2.31.0: this genre is a copy of Afrobeats; the new Afrobeats layer cap and order are not for it (its own cap stays as it was)
+  ama.maxLayers = { default: 8, chorus: 9, bridge: 6, intro: 5, outro: 5 }; delete ama.layerPriority;
   delete ama.styles;
   Object.assign(ama, {
     name: "Amapiano",
@@ -618,6 +662,8 @@
   // 3. Afro House (and Gqom): four on the floor, hand percussion, offbeat open hats, pumping sidechain
   // ===================================================================
   const house = clone(A);
+  // v2.31.0: this genre is a copy of Afrobeats; the new Afrobeats layer cap and order are not for it (its own cap stays as it was)
+  house.maxLayers = { default: 8, chorus: 9, bridge: 6, intro: 5, outro: 5 }; delete house.layerPriority;
   delete house.styles;
   Object.assign(house, {
     name: "Afro House",

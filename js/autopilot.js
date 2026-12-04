@@ -395,7 +395,7 @@
         await waitFor(() => shown("tune-section"), 15000, "the pitch step");
         stepBar("tune");
         const S = window.VLState, AD = window.AutoDecide;
-        S.autopilotTuneCap = null; S.autopilotDelivery = A.prof.delivery;
+        S.autopilotTuneCap = null; S.autopilotKeyOnly = false; S.autopilotDelivery = A.prof.delivery;
         const stT = $("tune-status"), beforeT = stT.textContent;
         if (!A.stepAuto.tune) await manualGate("tune");
         const ranT = !A.stepAuto.tune && stT.textContent !== beforeT && /done|Tuned|corrected/i.test(stT.textContent) && !$("tune-run-button").disabled && !!S.tunedVocal;
@@ -406,17 +406,19 @@
             note("tune", d.why);
             if (!d.on) { A.skippedTune = true; return; }
             S.autopilotTuneCap = d.strengthCap;
+            S.autopilotKeyOnly = true;                                  // the target is the beat's key, every time: no line keeps the singer's own notes outside it
         }
         const st = $("tune-status"); st.textContent = "";
         $("tune-run-button").click();
         await waitFor(() => /done|Tuned|failed|corrected/i.test(st.textContent) && !$("tune-run-button").disabled, 300000, "pitch correction");
+        const keyOnlyRun = !!S.autopilotKeyOnly; S.autopilotKeyOnly = false;        // only Autopilot's own run is key-only: a run you start by hand later follows your checkboxes
         note("tune", st.textContent);
         if (S.tuneWhy && S.tuneWhy.length) note("tune", "Why: " + S.tuneWhy.join("; ") + ".");
         const oc = S.octaveResult;
         if (oc && (oc.heard || oc.why)) note("tune", ["Octave check. " + (oc.heard || []).join(" ")].concat(oc.why || []));
         const pr = S.phraseResult;
         if (pr) {
-            note("tune", "Listened line by line: " + pr.summary.lines + " lines" + (pr.summary.changedKey ? ", " + pr.summary.changedKey + " use notes outside the plain key" : ", all inside the beat's key") + (pr.summary.rapped ? ", " + pr.summary.rapped + " rapped (left alone)" : "") + ".");
+            note("tune", "Listened line by line: " + pr.summary.lines + " lines" + (keyOnlyRun ? ", every sung line tuned to the beat's key (the notes you sang never change the key)" : pr.summary.changedKey ? ", " + pr.summary.changedKey + " use notes outside the plain key" : ", all inside the beat's key") + (pr.summary.rapped ? ", " + pr.summary.rapped + " rapped (left alone)" : "") + ".");
             if (pr.lines.length) note("tune", pr.lines);
         }
     }

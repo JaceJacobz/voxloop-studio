@@ -7,10 +7,18 @@
   const set = (genre, rules) => { if (typeof TEMPLATES !== "undefined" && TEMPLATES[genre]) TEMPLATES[genre].rules = rules; };
   const cut = c => ({ cut: c });
 
-  // Afrobeats: bright and open all through; only the quietest sections close a little
+  // Afrobeats: round and dark on top. (v2.30.0: it used to be "bright and open all through". Four real Afrobeats tracks have
+  // 25-30 dB between the bass and the top end; ours had 10-16, so the keys, pad, plucks and lead now sit under a lower
+  // low-pass in every section, the chorus included.)
+  // v2.31.0: and the percussion layer is asked for in every section (the congas, rim and bells on the 3-3-2 count are what a real
+  // track is built on; the shared rules had the rim at 0.3-0.6 and the congas at 0-0.6, and the layer cap then removed most of them).
   set("afrobeats", {
-    intro: { sec: cut(0.7) }, verse: { sec: cut(0.85) }, pre: { sec: cut(0.95) },
-    bridge: { sec: cut(0.8) }, outro: { sec: cut(0.7) }
+    intro:  { presence: { perc: 0.55, rim: 0.55, hat: 0.5 }, sec: cut(0.55) },
+    verse:  { presence: { perc: 0.9, rim: 0.8, bell: 0.35, logdrum: 0.35 }, sec: cut(0.65) },
+    pre:    { presence: { perc: 1, rim: 0.8, openhat: 0.4, bell: 0.5 }, sec: cut(0.75) },
+    chorus: { presence: { perc: 1, rim: 0.85, bell: 0.6, openhat: 0.6, logdrum: 0.55 }, sec: cut(0.8) },
+    bridge: { presence: { perc: 0.75, rim: 0.6 }, sec: cut(0.65) },
+    outro:  { presence: { perc: 0.6, rim: 0.55 }, sec: cut(0.55) }
   });
 
   // Amapiano: filtered keys and shakers first, the log drum is the star of the main section, then the keys step back
@@ -46,12 +54,24 @@
 
   // Air: a gentle high shelf on the master (dB at 9 kHz, engine.js). R&B and Afro-Lust measure very dark (under 1% of the
   // energy above 6 kHz, the others 2-4%), and the R&B guides ask for air around 10 kHz.
-  const AIR = { afrobeats: 1, rnb: 3, trap: 1, afrolust: 3.5 };
+  const AIR = { afrobeats: 0, rnb: 3, trap: 1, afrolust: 3.5 };      // afrobeats was +1 (v2.30.0: 0; the dark top comes from the balance below, which the live mix and the Mix Doctor agree on)
   Object.keys(AIR).forEach(g => {
     if (typeof TEMPLATES === "undefined" || !TEMPLATES[g]) return;
     Object.keys(TEMPLATES[g].styles).forEach(id => {
       const st = TEMPLATES[g].styles[id];
       st.fx = Object.assign({}, st.fx, { air: AIR[g] });
+    });
+  });
+  // Width (v2.30.0): extra "side" on the harmony bus (fx.width) and on hats / shaker / congas (fx.percWidth), 1 = unchanged,
+  // 2 = twice the side signal above 220 Hz / 500 Hz. The kick, snare, clap and bass stay in the middle. Real Afrobeats
+  // measures a side-to-middle ratio of -5 to -12 dB; ours was -19 to -24.
+  // glue: a denser drum bus and master compressor (real Afrobeats: crest factor 11-14 dB; ours was 17-21)
+  const WIDTH = { afrobeats: { width: 3.5, percWidth: 3.5, snareVerb: 0.6, rimVerb: 0.5, bedLow: 4, bedHigh: -3.5, glue: { drumDrive: 0.25, drumThr: -24, drumRatio: 4, masterThr: -26, masterRatio: 3, clip: 0.55 } } };
+  Object.keys(WIDTH).forEach(g => {
+    if (typeof TEMPLATES === "undefined" || !TEMPLATES[g]) return;
+    Object.keys(TEMPLATES[g].styles).forEach(id => {
+      const st = TEMPLATES[g].styles[id];
+      st.fx = Object.assign({}, st.fx, WIDTH[g]);
     });
   });
 })();

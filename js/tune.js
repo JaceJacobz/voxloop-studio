@@ -281,7 +281,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 await new Promise((r) => setTimeout(r, 30));
                 const eng = createTuneEngine(), mono = eng.mixDown(channels);
                 const tr = eng.trackClean(mono, vocal.sampleRate), notes = eng.segmentNotes(tr.midi);
-                const res = window.PhraseBrain.analyze({ notes, hopSec: tr.hop / vocal.sampleRate, key: { rootPc: options.rootPc, scale: options.scale, alsoAllow: options.alsoAllow }, refCents: options.refCents, totalSec: mono.length / vocal.sampleRate });
+                const res = window.PhraseBrain.analyze({ notes, hopSec: tr.hop / vocal.sampleRate, key: { rootPc: options.rootPc, scale: options.scale, alsoAllow: options.alsoAllow }, keyOnly: !!(S && S.autopilotKeyOnly), refCents: options.refCents, totalSec: mono.length / vocal.sampleRate });   // Autopilot: no line keeps a note outside the beat's key
                 // only when most of the vocal already lives in this key: a vocal sung in a different key altogether is MOVED as a whole (the old way)
                 if (res.zones.length && !res.globalMismatch && res.keyCoverage >= 0.55) { options.zones = res.zones; options.autoTranspose = false; phraseRes = res; }
             } catch (error) { console.warn("Line-by-line listening failed, using one key:", error); }

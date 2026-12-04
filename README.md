@@ -1323,3 +1323,137 @@ You asked to make sure the key detection is good. I audited it on a real beat (y
   - **The generated songs are cleaner than real recordings.** The thresholds for "both notes really sound" were set between the clean songs (never above 7%) and your beat (14%), so they have one real example on the "split" side. If a clear beat ever gets the "not certain" line, please send it.
   - **The tuner still moves about the same number of notes on your vocal** (219 tuned and 1 left alone, against 220 before; 197 notes on lines that clashed with the key). Most of your vocal does not sit in the B or the F# notes at all (only about half of its notes fit either set, a little above what notes picked at random would give), so the key label is not the main reason for those corrections. Whether the singing is off key, or the beat's key is something else, I cannot tell without listening.
   - **Not done:** a per-section key for the tuner (using the 36-72 s F# reading for the phrases that fall there). The data is now in `sections`, but whether that sounds better needs ears.
+
+
+## v2.30.0 (Afrobeats, round 1: the sound measured against four real tracks)
+
+You said the beats sound nothing like the genres they claim to be, and the Afrobeats most of all. You sent four real Afrobeats tracks; I measured them (tempo, rhythm grid, loudness, spectrum, stereo width, the timing of the 16th notes) and measured the Voxloop beats the same way. This round changes Afrobeats only, and only the things the measurement showed. The other genres were not touched.
+
+- **What the four real tracks have that ours did not.**
+  - **A dark, heavy balance.** The bass and sub carry about 75% of the energy; the top end (10-16 kHz) is 25-30 dB under the bass. Ours had the keys, pad, plucks and lead far too loud, a centre of gravity near 700 Hz (the real tracks: about 185 Hz) and a top end only 10-16 dB under the bass.
+  - **A sparse hi-hat and shaker layer.** 4-7 hits a bar, on the 3-3-2 count. Ours played a steady stream of 9-12.
+  - **Straight timing.** The 16th notes sit within about 12 ms of the grid. Ours were pushed late by a swing (about 18 ms more on the off-beat 16ths).
+  - **Density.** The real tracks have a crest factor (peak over average) of 11-14 dB. Ours had 17-21 dB, so they sounded thin and quiet next to them.
+  - **Width.** Side-to-middle ratio of -5 to -12 dB. Ours: -19 to -24 dB.
+  - **Not a gap:** tempo, the kick patterns and the loop tightness were fine, so none of those were changed.
+- **What changed.**
+  - **Sparse hats and shaker (`js/templates.js`, `js/templates-afro.js`).** Smooth and Afropop: closed hat, open hat and shaker play the 3-3-2 steps (0, 3, 6, 8, 11, 14), with only quiet ghosts (chance 0.2-0.3) between. Their accents follow the same count and the timing jitter is smaller.
+  - **Straight timing.** Swing on Smooth and Afropop 0.13 / 0.10 to 0.03; Afrofusion and Afro R&B 0.20 / 0.18 to 0.07; Afroswing and Street Pop 0.10 to 0.05. Each style has a `swingCap` that the per-beat spice (`js/spice.js`) cannot go over, and the "lazy" spice is much rarer on Smooth.
+  - **Sub bass (`js/producer.js`, `js/templates-afro.js`).** The producer preferred a played electric bass for Afrobeats; its harmonics sit at 150-1000 Hz, where the real tracks have almost nothing. Afrobeats now prefers the 808 basses (Highlife keeps its bass guitar).
+  - **Balance (`js/templates.js`).** Bass +1.5 dB over the kick (was -1); keys -11 (was -6), pad -17 (-12), pluck -14 (-8), lead -12 (-7); hat -24 (-15), open hat -25 (-16), shaker -23 (-14), bell -24 (-15), congas -17 (-10), clap -12 (-9), rim -16 (-13). The numbers matter because both the live auto-mix and the Mix Doctor measure each track against the kick: a track that is high-pitched has to have a low number to be low in the mix. The starting `mix` levels were set to match, and `tests/mix-baseline.json` has the new Afrobeats levels (only that entry).
+  - **Darker.** The sections of an Afrobeats song now close the keys, pad, plucks and lead with a lower low-pass in all sections, the chorus included (`js/genrefeel.js`; it was "bright and open all through"). The drum designer leans the hats, shaker and bell a little darker (`js/kitdesign.js`).
+  - **Wider (`js/engine.js`).** New `SideBoost` stage on the harmony bus and on the hat, shaker and congas: it adds extra "side" above 220 Hz / 500 Hz and leaves the middle and the low end exactly where they were. The snare and the rim get a send into the shared reverb. Set by `fx.width`, `fx.percWidth`, `fx.snareVerb`, `fx.rimVerb` (Afrobeats only).
+  - **Denser (`js/engine.js`).** A soft clipper behind the master compressor (`fx.glue.clip`) rounds the loudest peaks (kick and snare transients), plus a harder drum-bus compressor and drive. The Mix Doctor and the live auto-mix then bring the peak back to -6 dBFS, so the beat comes out denser and louder at the same headroom. Without a `clip` value the stage has no curve and passes the signal through, so the other genres are unchanged.
+  - **Mix Doctor (`js/mixdoctor.js`).** The low-end rule that lowers the bass when more than 60% of the energy is under 150 Hz is 84% for Afrobeats (it was already 68% for Trap); otherwise it would have undone the heavier bass.
+- **Measured: 12 beats from the final code (Smooth, Afropop, Afroswing, 4 each) against the 4 real tracks and 7 beats from the old build.**
+
+  | | Old build (7) | New build (12) | Real tracks (4) |
+  |---|---|---|---|
+  | Loudness at the same -6 dBFS peak, LUFS | -22.9 | -18.7 | -11.8 (finished masters) |
+  | Crest factor (peak over average), dB | 19.3 | 13.5 | 12.6 |
+  | Centre of gravity, Hz | 686 | 285 | 184 |
+  | Sub / bass share of the energy, dB under total | -6.0 / -6.2 | -4.5 / -4.6 | -4.4 / -4.1 |
+  | 10-16 kHz share, dB under total | -18.8 | -28.8 | -30.4 |
+  | Side to middle, dB | -20.7 | -14.5 | -8.9 (the three stereo ones) |
+  | Off-beat 16th later than the beat, ms | 18.3 | 3.7 | 2.9 |
+  | Hat/shaker-band hits per bar | 9.9 | 8.1 | 6.1 |
+
+- **Tests.** New `tests/afrosound.test.js` (33 checks, Node): the loud hat and shaker steps are only on the 3-3-2 count and 4-7 a bar, nothing louder than a ghost between, swing and caps are small, the producer prefers 808 basses (Highlife keeps its bass guitar), the balance numbers, and the other genres have no width or density settings. All 31 unit test files pass. The Autopilot end-to-end scripts (`run.js rap_inSync`, `producer-auto.js`, `fillpipe.js afrobeats`, `nomelody.js`, `producer.js`, `noisypipe.js`, `sizzlepipe.js`) pass in a real browser. `tests/kitdesign.test.js` caught my first, too dark hat range (a drum 4.1 dB lighter than the recording; the limit is 4), so the range was made smaller.
+- **Files:** changed `js/templates.js`, `js/templates-afro.js`, `js/genrefeel.js`, `js/engine.js`, `js/producer.js`, `js/spice.js`, `js/kitdesign.js`, `js/mixdoctor.js`, `tests/mix-baseline.json`; new `tests/afrosound.test.js`.
+- **Globals:** none added (`SideBoost` is a class inside `js/engine.js`).
+- **Generated files:** none (`sw.js` is rebuilt with `python3 tools/build-sw.py`).
+- **What changes for what you already have:** nothing stored changes. Every new Afrobeats beat, and every saved Afrobeats beat that is rendered again, gets the new sound. Other genres render as before.
+- **Honest limits:**
+  - **I cannot hear.** All of this is measured, not listened to. Whether the new beats sound like Afrobeats to you is the real test, and it is yours to make. Compare the before/after files by ear first.
+  - **Four tracks are not the genre.** Two of them are finished songs with vocals (their mid range includes the voice) and one is a mono file, so the width figure comes from three tracks. The targets are the average of four examples, not a rule.
+  - **The width target was not reached** (-14.5 dB against -8.9). The real tracks have loud, wide guitars, keys and pads; ours sit 12 dB under the drums, so widening them cannot move the whole mix much. Making them louder would bring the mid range back, which is what this round took out.
+  - **Loudness.** A Beat Lab export still leaves 6 dB of headroom for singing over it (peak -6 dBFS), so the beat is about 7 dB under a finished master even now. Both this and the Studio finish are by design; the density (crest factor) is what changed.
+  - **The same seed no longer gives the same beat twice** in my test renders (sounds are picked at random), so single beats vary a lot (a beat measured -14 LUFS in one render and -20 in another). The table is an average of 12.
+  - **Only the three default styles were measured.** Highlife, Afrorave, Afrofusion and Afro R&B got the shared changes (balance, darker sections, width, density, the swing cap) but their own patterns were not changed and they were not measured one by one.
+  - **`tests/mixdrift.js` (browser, not one of the 31 unit files) fails on other genres, and did before this round.** Its stored bass levels for Amapiano, Afro House and Trap are 4-6 dB off in every run, with the old build too (I ran it on a copy of the old code to check). I did not touch those baselines; only the Afrobeats entry was updated, and Afrobeats passes.
+  - **Not done in this round:** real chord and melody voicing, vocal-style hooks, the other genres, and skipping the Upload step when the finished mix comes from Studio.
+
+## v2.31.0 (Afrobeats, round 2: what the first round's own beats were missing)
+
+After round 1 you said it was "not yet there", asked me to analyse the beats I had made myself, and said the Afropop and the Afroswing I sent were the same. I measured my own three beats against the four real tracks again, and also took the generator apart (which tracks play, which recordings are picked, what each style changes).
+
+- **What was wrong with the beats I gave you.**
+  - **The percussion layer was missing.** The generator keeps at most 8-9 tracks at once and drops the least important first, using one fixed order that ranks the hats, shaker, clap and pluck above the congas, rim, log drum, bell and open hat. In a measured batch the **rim played in 2-4% of the song, the open hat in 0-9%, the bell in 2-14%, the log drum in 1-4% and the lead in 0-4%**; the congas in 33-44%. The real tracks are built on that layer (the 3-3-2 count on congas, rim and bells: 5-9 hits a bar in the mid range; ours had 4.7-5.3). This was already so before round 1; round 1 did not look at it.
+  - **Afropop and Afroswing were the same sound.** All Afrobeats styles drew their drum recordings at random from the same five kicks, snares, hats..., and the producer's instrument taste (808 bass, keys, pad, plucks, lead) was the genre's. Only Smooth and Afropop had no taste of their own at all. They differed in notes and tempo, not in sound. In addition **Afroswing was still the old steady stream** of hats (8ths) and a 16th shaker: round 1 had changed only Smooth and Afropop.
+  - **The low end was a narrow boom.** 50-80 Hz was 3-4 dB too strong, 100-160 Hz had a 5-6 dB hole, and 31-40 Hz was 6-11 dB short. The 808 rang almost without a break (on 73-75% of the time; the real tracks 37-78%, mean 53%).
+  - **A V-shaped mix.** 1.6-6 kHz was 4-6 dB hotter than the real tracks, mostly the snare and the clap (which are the loudest thing in that range), and the music bed was thin below 400 Hz and bright above.
+  - **Flat.** The loudness varied about 1.1 dB from second to second; the real tracks 2.2-3.2 dB.
+  - **A 2-and-4 backbeat in every bar** (snare and clap on steps 4 and 12, 97-100% of the bars). In the four real tracks step 4 has no snare/clap-band hit in three of them. Not changed (see the limits).
+- **What changed (Afrobeats only; the other genres are proven unchanged, see Tests).**
+  - **The percussion stays (`js/templates.js`, `js/genrefeel.js`, `js/beatgen.js`, `js/spice.js`).** Afrobeats gets its own layer order (kick, snare, bass, chords, congas, rim, shaker, hat, clap, pad, pluck, lead, log drum, bell, open hat) and a cap of 10 tracks (12 in a chorus, 6 in a bridge, 5 in an intro or outro). New `layerPriority` on a template; a genre without one uses the old shared order. The sections ask for the congas and rim more often (verse: 0.9 and 0.8; chorus 1 and 0.85). Afropop's rim and congas are real patterns now (they were chances of 0.4-0.7). Measured over 6 beats per style: rim 86-91% of the song (was 2-4%), congas 89-93% (was 33-44%), lead about 40% (was 0-4%), log drum 18-20%. **Side effects:** the plucks fell from about 60% to 19-28% of the song (they rank below the pad), and the bell (0-4%) and open hat (2-11%) are still mostly cut.
+  - **A taste of their own (`js/templates-afro.js`, `js/samplebank.js`, `js/producer.js`).** Each of the three default styles leans towards some of the five recordings of each drum (`kitPrefs`, weights 0-4, chosen from what the recordings measure: for instance Afroswing the 808 kicks, 808 hats and the low drums; Afropop the short kicks, crisp snare, bongos, maracas and brighter bells; Smooth round kicks, a warm shaker and a low agogo) and towards its own instruments (`STYLE_PREFS`: Smooth clean guitar and Rhodes with a sax; Afropop nylon guitar, kalimba and marimba with a flute; Afroswing boomy and punchy 808s, dark Rhodes, an mbira and a sax). A weight of 0 is never picked and the pick still never repeats the last beat's recording. The recordings are the five 80s/90s drum machines of the Afrobeats bank in every style; no new recordings were made.
+  - **Afroswing's hats and shaker** play the 3-3-2 count like the others (4-7 loud hits a bar, quiet ghosts between, its roll on steps 7 and 15 kept) and its timing is straight (the same `sparseHats` accents).
+  - **The bass has gaps (`js/templates.js`, `js/templates-afro.js`).** It rings up to 3 steps (4; Afroswing 6). The kick is pitched lower (0.80-0.94 of the recording, for the sub at 31-45 Hz), rings shorter (0.40-0.85), and has more drive and body (`js/kitdesign.js`).
+  - **A tone for the music bed (`js/engine.js`, `js/genrefeel.js`).** Two filters on the harmony bus (keys, guitar, pad, plucks, lead, bell): a low shelf at 200 Hz (+4 dB) and a high shelf at 2.4 kHz (-3.5 dB). They are 0 dB for every other genre.
+  - **The snare, clap and rim are quieter in the highs** (the kit designer's highs range for them is 2 dB lower), the snare balance is -7 under the kick (was -4), the clap -14.5 (was -12), the keys, pad, pluck and lead 1.5 dB lower, the congas 3 dB higher. The kit `mix` levels were moved with them. The master compressor ratio is 3 (3.5) so the sections breathe a little more.
+- **Measured: 6 beats from the final code (Smooth, Afropop, Afroswing, 2 each) against the 4 real tracks and the 3 beats of round 1.**
+
+  | | Round 1 (3 beats) | Round 2 (6 beats) | Real tracks (4) |
+  |---|---|---|---|
+  | Average gap to the real spectrum, 1/3 octave, dB | 3.7 | 3.0 | 0 |
+  | 31-40 Hz, dB against the real tracks | -8.8 | -5.7 | 0 |
+  | 100-400 Hz | -3.5 | -3.9 | 0 |
+  | 500 Hz-1 kHz | +2.2 | +2.6 | 0 |
+  | 1.6-6.3 kHz | +4.6 | +3.0 | 0 |
+  | 2-8 kHz against the low end, dB | -14.8 | -16.9 | -18.8 |
+  | Bass on-time (share of the time the sub is sounding) | 0.74 | 0.60 | 0.53 |
+  | Loudness movement (std of the 1-second level), dB | 1.1 | 1.8 | 2.5 |
+  | Mid-range hits per bar (snare, clap, congas) | 4.7-5.3 | 5.9-8.1 | 4.7-8.9 |
+  | Crest factor, dB | 13.8 | 13.7 | 12.6 |
+  | Centre of gravity, Hz | 267 | 228 | 184 |
+  | Loudness, LUFS (same -6 dBFS peak) | -19.1 | -19.1 | -11.8 (masters) |
+  | Side to middle, dB | -13.6 | -12.9 | -8.9 |
+
+- **Tests.** `tests/afrosound.test.js` now has 72 checks (Node): the layer order and the cap, the rim and congas play in at least 60% / 75% of the verses and choruses of each style (300 simulated rolls), kick, snare and bass are never cut, only Afrobeats has a layer order and the other genres' caps are untouched, the bass gate, the three kit tastes differ (Afropop and Afroswing in at least 7 of 9 drums), the weighted pick (0 never, 3 about three times as often as 1, never repeats, a recording fixed in the Sound panel wins, unchanged with no taste), the instrument tastes, the kit lean and the bed tone. Afroswing was added to the hat and shaker rules. All 31 unit test files pass. **Every other genre and style resolves to exactly the same template as in round 1** (I diffed all 19 resolved templates; this caught a leak: Amapiano and Afro house are copies of the Afrobeats template and had picked up the new cap, now pinned back to 8/9/6/5/5). `tests/mix-baseline.json`: only the Afrobeats entry changed.
+- **Files:** changed `js/templates.js`, `js/templates-afro.js`, `js/genrefeel.js`, `js/engine.js`, `js/producer.js`, `js/beatgen.js`, `js/spice.js`, `js/samplebank.js`, `js/kitdesign.js`, `tests/afrosound.test.js`, `tests/mix-baseline.json`.
+- **Globals:** none added.
+- **Generated files:** none (`sw.js` is rebuilt with `python3 tools/build-sw.py`).
+- **What changes for what you already have:** nothing stored changes. Every new Afrobeats beat gets the new sound; other genres render as before.
+- **Honest limits:**
+  - **I cannot hear.** Everything above is measured. The three test beats are for your ears; they decide.
+  - **The styles are leaned, not separate.** All eight Afrobeats styles share one bank of five recordings per drum and one set of 808 bass recordings. In my measurement the average spectral gap between Afropop and Afroswing is 1.9 dB (round 1: 2.4), so they are still close in tone. What differs is which recordings and instruments come up more often, and the rhythm. If you want them clearly apart, tell me what each should sound like.
+  - **Not reached:** the 100-400 Hz body (3.9 dB short) and the 500 Hz-1 kHz (2.6 dB hot) did not move; the loudness movement is 1.8 dB against 2.5; the width (-12.9 against -8.9) and the loudness (-19 against -12 LUFS, headroom by design) as in round 1.
+  - **Not changed: the snare backbeat** (steps 4 and 12). Three of the four real tracks have a different snare/clap-band pattern, but only the kicks were approved as fine, so I left the snare where it was.
+  - **Single beats vary a lot** (the same seed does not give the same beat twice), so the table is an average and one beat can differ from it. One beat of an earlier batch was a short song whose silent tail fell inside my window; the dynamics figures use a window inside each song.
+  - **Only the three default styles were measured.** The other five Afrobeats styles got the shared changes (layer order, cap, tone, kit lean, bass gate) but no taste of their own.
+  - **`tests/mixdrift.js` still fails on Amapiano and Afro house bass** (as before this round, with the old build too).
+  - **Not done:** the other genres, the snare pattern, chord and melody voicing, skipping the Upload step when the mix comes from Studio.
+
+## v2.31.1 (Autopilot tunes to the key of the beat, every time)
+
+You asked three things about Autopilot: does it read the genre perfectly, does it tune exactly where it should, and does the key the singer happened to sing in stay out of it ("it should tune to the key of the beat, every time"). The third one was not true, so it is fixed. The first two are answered with measurements below.
+
+- **Where the singer's key could still steer the tune (found in the code, now closed).**
+  - **Studio Autopilot** (`listen` in `js/fxbrain.js`): when the beat's key was only *listened* (not set by you, not from the Beat Lab) and the reading was unsure (under 50% sure, or "also fits" another key), a vocal that fitted another key 18 points better **replaced the beat's key** as the tune target. That path is removed. The singing is now used for a key only when the beat has **no** readable key at all (a vocal alone, or a beat with no notes to read); the report then says "the beat has no readable key, so this was worked out from the singing".
+  - **Line by line** (`js/phrasebrain.js`, both Autopilots): a line could keep notes outside the beat's key if the singer sang them (a blue note, a lift to the 4th or 5th, a major colour on a minor key). That meant what was sung decided the target for that line. New option `keyOnly`: the lines are still listened to for rapped / mixed / sung and for register (rapped lines are still left as performed), but every line gets the beat's own seven notes. Autopilot always uses it: Studio's tuner step is set to the new `lines: "key only"` choice (`js/fxrack-dsp.js`, `js/fxbrain.js`), and the Pipeline sets `S.autopilotKeyOnly` for its own tune run only (`js/autopilot.js`, `js/tune.js`), so a run you start by hand later still follows your checkboxes.
+  - **Passing `alsoAllow` to the line listener** (the B / B-flat the beat never plays) fixes a small gap found on the way: the per-line zones used to replace the key's mask, so those two notes were not protected inside a zone.
+  - **Not a leak (checked):** the Pipeline's melody second opinion (`refineKey`, `AutoDecide.keyDecision`) can only rename a key to its **relative** key (C major / A minor, F# minor / A major: the same seven notes), and the tuner is given the same pitch classes either way. A different key is never chosen from the singing. A key you set, or one from the Beat Lab, is never touched.
+  - **What still comes from the singing, by design:** *how far* a vocal sung in another key is moved to sit in the beat's key (a whole-melody move of up to 6 semitones, chosen so the melody's home note lands on the beat's home note, only on clear evidence), and the rapped / sung reading of each line. The *target notes* are always the beat's.
+- **Measured (synthetic vocal with lines that wander out of A minor on purpose, `tests/autokey.test.js`).** Through the real tune engine, 100% of the notes the singer put outside the key were pulled onto a note of the beat's key (as sung: 0%); all sung notes: 100% within 25 cents and 100% within 10 cents of a key note (as sung 74% / 32%); mean distance from the key 2.3 cents (as sung 31). Through the whole Pipeline Autopilot in a real browser (`tests/e2e/run.js sung_colour`) the colour notes were pulled in (per-line error against the designed pitch moved from about 2 to 3 cents, with each line keeping its own notes, to 22 / 24 / 41 cents, which is what you get when the few notes outside the key are pulled by a semitone and the rest stay) and the report says "every sung line tuned to the beat's key".
+- **Tests.** New `tests/autokey.test.js` (27 checks: keyOnly zones; the engine landing the notes; Studio Autopilot with a listened, an unsure and an ambiguous beat key against a vocal in another key; the plan lands on the beat's key; the no-beat-key fallback; the Pipeline decision only relabels relative keys). `tests/keyset.test.js` now says the opposite of what it said before for a listened key (it is *not* corrected by the singing). All 32 unit test files pass; `tests/e2e/run.js rap_inSync`, `run.js sung_colour` and `producer-auto.js` pass in a real browser.
+- **Genre: Autopilot does NOT read the genre perfectly (measured, not changed in this version).** The Pipeline's genre sensor (`js/genre.js`) is a hand-weighted fingerprint (tempo, kick, snare, hats, bass length) with six answers: Afrobeats, Amapiano, Trap / Drill, Rap / Hip-Hop, R&B / Melodic, Universal ("not sure"). I rendered 56 Beat Lab beats (every style, two seeds, no vocal, the beat's tempo and key *listened*, as for an imported beat) and ran the same reading Studio uses (`VLBrain.analyzeBeat`):
+
+  | Beat Lab genre | named it right | confidently wrong | said "not sure" |
+  |---|---|---|---|
+  | Afrobeats (8 styles × 2) | 6 of 16 | 7 (6 as Rap) | 3 |
+  | R&B (6 × 2) | 5 of 12 | 4 | 3 |
+  | Amapiano (3 × 2) | 0 of 6 (4 read as Afrobeats) | 5 | 1 |
+  | Trap / Drill (3 × 2) | 0 of 6 | 6 (4 as R&B) | 0 |
+  | Afro house, Afro lust | no class in the sensor | | |
+
+  Overall 11 of 40 for the four genres the sensor has. Your four real reference beats (the Afrobeats ones): none was read as Afrobeats (two "Universal", two "Rap / Hip-Hop"). 9 of the 56 had their tempo read as double or half time, which feeds the sensor. Raw rows: `ref/genrecheck.json`. Why it matters: the genre picks Autopilot's tune speed, loudness target, mix voicing and whether key-locked harmony is added, so a confident wrong answer changes the result. Nothing was changed here, because the fix needs a decision from you (below).
+- **Files:** changed `js/phrasebrain.js`, `js/fxbrain.js`, `js/fxrack-dsp.js`, `js/tune.js`, `js/autopilot.js`, `tests/keyset.test.js`, `README.md`, `sw.js` (rebuilt); new `tests/autokey.test.js`.
+- **Globals:** none added. New option `keyOnly` on `PhraseBrain.analyze`; new choice `"key only"` for the Studio tuner's "Line by line" setting; new flag `S.autopilotKeyOnly`.
+- **Generated files:** none (`sw.js` is rebuilt with `python3 tools/build-sw.py`).
+- **What changes for what you already have:** nothing stored changes. A Studio project that already has a Tune plugin keeps its own "Line by line" setting (auto / off); only new Autopilot runs use "key only". Autopilot results will now differ from before on vocals that used notes outside the beat's key: those notes are pulled into the key.
+- **Honest limits:**
+  - **I cannot hear.** The tuning accuracy is measured on a synthetic, clean voice. Real voices (breath, vibrato, slides, noise) were not measured here, and pulling a deliberately sung blue note into the key will sound different from before; whether that is what you want by ear is yours to judge.
+  - **"Exactly" has limits by design.** Notes already within a few cents of a key note are left alone (Selective), rapped lines are left as performed, a take whose voice check is not sure is tuned at a reduced strength (95% in the test run), and the natural-sound options keep a little vibrato. A tuned note is therefore very close to the key note, not machine-flat.
+  - **It tunes exactly to whatever key the beat is read as.** If the beat's key reading is wrong, or two keys fit equally ("Also fits"), the voice goes exactly to the wrong or the shared notes. A key you set, or one from the Beat Lab, is exact; that is still the one-tap fix.
+  - **With no key in the beat at all** the singing is still the only thing to go on (the report says so).
+  - **Genre:** see the table. Measured on generated beats and four real ones, not on a large set of real songs.

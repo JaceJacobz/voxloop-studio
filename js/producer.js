@@ -203,8 +203,9 @@ const NO_GUITAR_KEYS = { "chords:guitar-electric": 0.05, "chords:guitar-acoustic
 // Each genre has its own taste too (the styles above refine it): a multiplier per "role:instrument" (1 = no opinion).
 // Without this, every genre reached for the same flute, violin and electric bass. Sources: producer guides for each genre.
 const GENRE_PREFS = {
-  // Afrobeats: guitar and keys, a pluck from the wood percussion family, a sax or flute line; the bass is a played bass
-  afrobeats: { "bass:bass-electric": 1.25, "bass:808-deep": .6, "bass:808-boom": .6, "bass:808-punch": .6, "chords:guitar-nylon": 1.4, "chords:guitar-electric": 1.3, "chords:epiano": 1.2,
+  // Afrobeats: guitar and keys, a pluck from the wood percussion family, a sax or flute line; the bass is a SUB (v2.30.0: it was a
+  // played electric bass, whose harmonics sit at 150-1000 Hz. Four real Afrobeats tracks keep about 75% of the bass under 150 Hz.)
+  afrobeats: { "bass:bass-electric": .35, "bass:808-deep": 1.8, "bass:808-boom": 1.6, "bass:808-punch": 1, "chords:guitar-nylon": 1.4, "chords:guitar-electric": 1.3, "chords:epiano": 1.2,
     // v2.27.1: the pad is a soft bed (harmonium, organ), not a solo violin or horn; a trumpet is for highlife and afro-rave; a clean guitar can carry the lead
     "pad:violin": .35, "pad:cello": .5, "pad:french-horn": .25, "pad:organ": 1.4, "pad:harmonium": 2.4, "pluck:kalimba": 1.2, "pluck:marimba": 1.3, "pluck:balafon": 1.5,
     "lead:saxophone": 1.3, "lead:trumpet": .5, "lead:violin": .3, "lead:guitar-electric": 1.5, "lead:guitar-nylon": 1.4 },
@@ -240,10 +241,18 @@ const STYLE_PREFS = {
     "lead:saxophone": .3, "lead:glockenspiel": 2, "lead:flute": 1.8, "lead:guitar-electric": 1.4 },
   altrnb:      { "lead:saxophone": .6, "lead:vibraphone": 1.5, "lead:glockenspiel": 1.8, "lead:guitar-electric": 1.3 },
   // Afrobeats styles (v2.27.1): live-band styles keep the played bass, the club and street styles sit on a sub
-  afroswing:   { "bass:808-deep": 2.2, "bass:808-boom": 2.2, "bass:808-punch": 2, "bass:bass-electric": .55, "lead:trumpet": .6 },
+  // v2.31.0: Smooth, Afropop and Afroswing used to share the same taste (the genre's), so they sounded alike. Each now leans its own way:
+  //   Smooth: clean guitar and Rhodes under a soft sub, a sax or a flute; Afropop: nylon guitar and keys with kalimba / marimba plucks and a flute or whistle line;
+  //   Afroswing: a heavy 808 (boom, punch), dark Rhodes and organ, an mbira pluck and a sax, nylon guitar and the flute pushed back.
+  smooth:      { "bass:808-deep": 1.6, "bass:808-boom": .8, "chords:guitar-electric": 1.7, "chords:epiano": 1.5, "chords:guitar-nylon": .8, "pad:harmonium": 1.2,
+    "pluck:balafon": 1.3, "pluck:kalimba": 1.2, "lead:saxophone": 1.5, "lead:flute": 1.0 },
+  afropop:     { "bass:808-punch": 1.8, "bass:808-deep": .9, "chords:guitar-nylon": 1.8, "chords:epiano": 1.4, "chords:guitar-electric": .6, "pad:organ": 1.2,
+    "pluck:kalimba": 1.8, "pluck:marimba": 1.6, "pluck:balafon": .7, "lead:flute": 1.6, "lead:saxophone": .6, "lead:kalimba": 1.4 },
+  afroswing:   { "bass:808-deep": 1.4, "bass:808-boom": 3, "bass:808-punch": 2.6, "bass:bass-electric": .3, "chords:epiano": 1.8, "chords:organ": 1.5, "chords:guitar-nylon": .4,
+    "pad:organ": 1.8, "pad:harmonium": .8, "pluck:mbira": 1.8, "pluck:kalimba": .8, "lead:saxophone": 1.7, "lead:flute": .5, "lead:trumpet": .6 },
   streetpop:   { "bass:808-deep": 2.2, "bass:808-boom": 2, "bass:808-punch": 1.8, "bass:bass-electric": .6, "pluck:marimba": 1.3, "pluck:balafon": 1.3 },
   afrofusion:  { "bass:808-deep": 1.7, "bass:808-boom": 1.3, "bass:bass-electric": .75 },
-  highlife:    { "lead:trumpet": 4, "lead:trombone": 3, "lead:saxophone": 1.2, "chords:guitar-acoustic": 1.8, "chords:guitar-electric": 1.2, "bass:bass-electric": 1.2, "pad:harmonium": 1.3 },
+  highlife:    { "lead:trumpet": 4, "lead:trombone": 3, "lead:saxophone": 1.2, "chords:guitar-acoustic": 1.8, "chords:guitar-electric": 1.2, "bass:bass-electric": 3.6, "bass:808-deep": .3, "bass:808-boom": .3, "bass:808-punch": .3, "pad:harmonium": 1.3 },
   // Amapiano (v2.27.1): classic and sgija sit on a deep sub (the log drum on top); private-school keeps a played bass and strings
   classic:     { "bass:808-deep": 1.3 },
   sgija:       { "bass:808-deep": 1.5, "bass:808-boom": 3, "bass:upright-bass": .6, "pad:cello": .4, "pad:violin": .3, "pad:harmonium": 1.4, "pad:organ": 1.2 },

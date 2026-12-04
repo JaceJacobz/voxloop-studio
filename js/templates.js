@@ -148,17 +148,23 @@ const TEMPLATES = {
     name: "Afrobeats",
     styleOrder: ["smooth", "afropop"],
 
-    maxLayers: { default: 8, chorus: 9, bridge: 6, intro: 5, outro: 5 },   // at most this many tracks play at once (the final chorus gets one more)
+    // v2.31.0: at most this many tracks play at once (the final chorus gets one more). It was 8 / 9 / 6 / 5 / 5 with the shared order
+    // (hat, shaker, clap and pluck before perc, rim, log drum), and that order dropped the whole percussion layer: in a measured
+    // batch the rim played in 2-4% of the song, the open hat 0-9%, the bell 2-14% and the log drum 1-4%. The real tracks are built
+    // on that layer (congas, rim and bells on the 3-3-2 count), so for Afrobeats the percussion comes before the hats and the cap is higher.
+    maxLayers: { default: 10, chorus: 12, bridge: 6, intro: 5, outro: 5 },
+    layerPriority: ["kick", "snare", "bass", "chords", "perc", "rim", "shaker", "hat", "clap", "pad", "pluck", "lead", "logdrum", "bell", "openhat"],
     logdrum: { tones: [0, 0, 1, 2] },            // chord tone: 0 root, 1 third, 2 fifth
-    // How long pitched notes ring, in 16th-note steps (fixed = always, max = up to)
-    gate: { bell: {max: 1}, bass: {max: 4}, logdrum: {max: 2}, chords: {max: 2},
+    // How long pitched notes ring, in 16th-note steps (fixed = always, max = up to). v2.31.0: the bass rings up to 3 steps, not 4,
+    // so it has gaps (the 808 was sounding almost without a break: 73-75% of the time against about 50% in the real tracks).
+    gate: { bell: {max: 1}, bass: {max: 3}, logdrum: {max: 2}, chords: {max: 2},
             pad: {fixed: 16}, pluck: {max: 2}, lead: {max: 8} },
 
     // Stereo position of each track: -1 = hard left, 0 = centre, 1 = hard right
     pan: {
-      kick: 0, snare: 0, clap: 0, rim: -0.3, hat: 0.3, openhat: -0.2,
-      shaker: -0.4, perc: 0.45, bell: 0.3, bass: 0, logdrum: 0.15,
-      chords: -0.1, pad: 0, pluck: -0.3, lead: 0.2
+      kick: 0, snare: 0, clap: 0, rim: -0.4, hat: 0.4, openhat: -0.3,
+      shaker: -0.5, perc: 0.5, bell: 0.4, bass: 0, logdrum: 0.2,
+      chords: -0.3, pad: 0, pluck: -0.45, lead: 0.3
     },
 
     // Sidechain: the harmony bus and the bass dip each time the kick hits.
@@ -199,16 +205,21 @@ const TEMPLATES = {
 
     // Starting volume of each track in dB (0 is loudest). The auto-mix fine-tunes these.
     mix: {
-      kick: -9, snare: -6.3, clap: -9.1, rim: -13.1, hat: -22.2, openhat: -29,
-      shaker: -13.4, perc: -15.7, bell: -11.4, bass: -7.1, logdrum: -12.1,
-      chords: -10.7, pad: -22.8, pluck: -14.8, lead: -13
+      kick: -9, snare: -10.9, clap: -15.9, rim: -17, hat: -26.4, openhat: -28.4,
+      shaker: -20.6, perc: -19.6, bell: -21.9, bass: 0, logdrum: -7.4,
+      chords: -12.7, pad: -25, pluck: -18.2, lead: -18
     },
 
     // Target balance: how loud each track's hits should be compared with the kick, in dB.
+    // v2.30.0: heavier on the bass and darker on top. Four real Afrobeats tracks have the bass 25-30 dB above the top
+    // (ours 10-16) and a centre of gravity near 200 Hz (ours 500-870): the keys, pad, plucks, lead and bells sat far
+    // too loud against the low end, so they come down 3-5 dB and the bass comes up.
+    // The levels are what the Mix Doctor and the live auto-mix MEASURE (loudest hit of each track against the kick), so the
+    // high-pitched tracks (hat, open hat, shaker, bell, congas, clap) have to be low in number to be low in the mix.
     balance: {
-      kick: 0, snare: -3, clap: -9, rim: -13, hat: -15, openhat: -16,
-      shaker: -14, perc: -10, bell: -15, bass: -1, logdrum: -3,
-      chords: -6, pad: -12, pluck: -8, lead: -7
+      kick: 0, snare: -7, clap: -14.5, rim: -15, hat: -24, openhat: -25,
+      shaker: -23, perc: -14, bell: -24, bass: 1.5, logdrum: -3,
+      chords: -12.5, pad: -18.5, pluck: -15.5, lead: -13.5
     },
 
     // How each track is "played by a human".
@@ -247,7 +258,9 @@ const TEMPLATES = {
       // with a clap, and the hats and shaker swing. Underneath: a round (not harsh) bass and a warm Rhodes.
       smooth: {
         name: "Smooth Afrobeats",
-        bpm: [94, 106], swing: 0.13, looseness: 1,
+        // Straight timing (v2.30.0): four real Afrobeats tracks measured 1-12 ms off the grid on the 16ths, no shuffle.
+        // The groove is in WHICH steps play (3-3-2), not in a swing.
+        bpm: [94, 106], swing: 0.03, swingCap: 0.05, looseness: 0.7,
         scales: ["minor", "dorian", "minor", "major"],
         progressions: {
           minor:  [[0,5,2,6], [0,6,5,6], [0,3,5,6], [0,6], [0,5,6,4]],
@@ -278,10 +291,12 @@ const TEMPLATES = {
           clap:    V(".... x... .... x...", ".... 8... .... x..4"),
           // rim "tok" on the syncopations
           rim:     V("..5. .5.. ..5. .5..", "...5 ..5. 5..5 ..5.", ".5.. ..5. .5.. ..5."),
-          hatSparse: V("x.6. x.6. x.6. x.67", "x.x. x.x. x.x. x.x6", "x.5x x.5. x.5x x.5."),
-          hatFull:   V("x6x6 x6x6 x6x6 x6x7", "x6x6 x7x6 x6x6 x7x7", "x5x5 x6x5 x5x5 x6x7"),
+          // Hats and shaker: a SPARSE layer on the 3-3-2 count (steps 0, 3, 6 | 8, 11, 14), 4-7 hits a bar, nothing in
+          // between but the odd ghost. (Measured on real tracks: 4-7 hits a bar. The old steady 16th stream made 9-12.)
+          hatSparse: V("x..x ..x. x..x ..x.", "x..x ..x. x..x ..7.", "x..7 ..x. x..x ..x.", "x..x ..8. x.3x ..x."),
+          hatFull:   V("x..x ..x. x..x ..x.", "x..x ..x. x..x .3x.", "x..x .3x. x..x ..x.", "x..x ..x. x.3x ..x3"),
           openhat: V(".... .... ..4. ..7.", ".... .... .... ..8.", "..3. .... ..4. ..6."),
-          shaker:  V("x8x8 x8x8 x8x8 x8x8", "x7x8 x7x8 x7x8 x7x9"),
+          shaker:  V("x..x ..x. x..x ..x.", "x..x ..x. x..x 2.x.", "x..x .2x. x..x ..x.", "x..x ..x. x..x ..x2"),
           // congas on the 3-2 clave (steps 0, 3, 6, 10, 12) with ghost notes between
           perc:    V("x..x ..x. ..x. x...", "x..x 4.x. ..x. x.4.", "5..x ..x4 ..x. x..5"),
           bell:    V("7... ..7. ..7. ....", ".... ..7. .... ..7.", "7..7 .... ..7. ...."),
@@ -300,7 +315,7 @@ const TEMPLATES = {
 
       afropop: {
         name: "Afropop",
-        bpm: [98, 108], swing: 0.10, looseness: 1,
+        bpm: [98, 108], swing: 0.03, swingCap: 0.05, looseness: 0.7,
         scales: ["minor", "dorian", "major"],
         // Chord progressions as scale degrees (0 = first note of the scale).
         // progressions = verse palette, chorusProgressions = chorus palette (a lift),
@@ -328,12 +343,13 @@ const TEMPLATES = {
           kick:    V("x... ..6. .8.. ..4.", "x... ..5. ..8. .4..", "x..4 ..6. .8.. ...4"),
           snare:   V(".... x..2 ...3 x...", ".... x... ..3. x..2"),
           clap:    null,
-          rim:     P(".... .5.. ..5. .4.."),
-          hatSparse: V("x.6. x.6. x.6. x.63", "x.x. x.x. x.x. x.x."),
-          hatFull:   V("x.66 x.66 x.66 x.66", "x366 x366 x366 x376"),
+          rim:     V("..x. .5.. ..x. .4..", "...x ..5. ...x ..5."),          // v2.31.0: a rim that plays (it was all 4-5 tenths chances)
+          // Sparse hats and shaker on the 3-3-2 steps (see Smooth): 4-7 hits a bar, no steady stream
+          hatSparse: V("x..x ..x. x..x ..x.", "x..x ..x. x.3x ..x.", "x..x ..8. x..x ..x."),
+          hatFull:   V("x..x ..x. x..x ..x.", "x..x ..x. x..x .3x.", "x..x .3x. x..x ..x3"),
           openhat: P(".... ..4. .... ..5."),
-          shaker:  V("9797 9797 9797 9797", "8686 8686 8686 8686"),
-          perc:    V("..5. .4.6 ..5. .4.7", ".... 5.4. ..5. .6.4"),
+          shaker:  V("x..x ..x. x..x ..x.", "x..x ..x. x..x 2.x.", "x..x .2x. x..x ..x."),
+          perc:    V("x..x ..x. x..x 4.x.", "x..x ..x4 x..x ..x."),          // bongos on the 3-3-2 count, a ghost note between
           bell:    V("7..7 ..7. 7..7 ..7.", "7..7 ..7. .... ..7."),
           bassExtra: P(".... .... .... ..3."),
           logdrum: V("..5. ..5. .5.. 4..5", "...5 ..5. ..5. 5..4"),

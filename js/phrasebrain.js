@@ -12,6 +12,9 @@
  *   - where the line sits in the singer's range (a high part, a low part), so its processing can differ.
  * The result is a list of zones for the tune engine (see zones in pitchcorrect.js) and a plain-language list of what was decided.
  *
+ * keyOnly (v2.31.1, Autopilot): the lines are still listened to for delivery (rapped / mixed / sung) and register, but NO line may
+ * keep notes outside the beat's key: every zone gets the beat's own notes. What was sung never decides where the notes go.
+ *
  * Pure functions: runs in the page (window.PhraseBrain) and in Node (tests/).
  */
 (function (root, factory) {
@@ -89,7 +92,7 @@
             const g = groups[i], span = g[g.length - 1].end - g[0].start;
             if (span < 0.5 && groups.length > 1) { const j = i === 0 ? 1 : i - 1; groups[j] = i === 0 ? g.concat(groups[j]) : groups[j].concat(g); groups.splice(i, 1); i--; }
         }
-        const centres = all.map((n) => n.center), overall = median(centres), cands = candidatesFor(key);
+        const centres = all.map((n) => n.center), overall = median(centres), cands = o.keyOnly ? candidatesFor(key).slice(0, 1) : candidatesFor(key);
         const total = o.totalSec || all[all.length - 1].end + 0.5;
 
         groups.forEach((g, i) => {
