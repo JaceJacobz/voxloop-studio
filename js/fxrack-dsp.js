@@ -518,7 +518,11 @@
             R("clean", "Noise cleanup", 0, 100, 1, 60, " %", { easyLabel: "Remove tuning noise" }),
             R("transpose", "Transpose", -12, 12, 1, 0, " st", {}),
             R("detune", "Detune (A = Hz)", 420, 460, 0.5, 440, " Hz", {}),
-            S("lines", "Line by line", ["auto", "off", "key only"], "auto", { easyLabel: "Allow each line's own notes" })
+            S("lines", "Line by line", ["auto", "off", "key only"], "auto", { easyLabel: "Allow each line's own notes" }),
+            // "natural" (the default for a hand-tuned take) leaves notes that are already close and keeps most of the voice's own wobble.
+            // "exact" (what Autopilot uses) puts the MIDDLE of every sung note on its key note: no leave-alone zone, the real centre of a note with
+            // vibrato, the wobble calmed by Humanize, and a quick move onto the note (Retune speed). Rapped or spoken lines are still left as performed.
+            S("landing", "Landing", ["natural", "exact"], "natural", { easyLabel: "Land on the note" })
         ],
         presets: {
             "Default": {},
@@ -543,6 +547,12 @@
                 cleanDb: 5 * (p.clean == null ? 60 : p.clean) / 100, cleanComb: 16.7 * (p.clean == null ? 60 : p.clean) / 100,
                 adaptive: false, autoTranspose: false
             };
+            if (p.landing === "exact") {
+                Object.assign(options, {
+                    exact: true, selective: false, vibratoAmount: 0, flatten: Math.max(0.75, 1 - 0.25 * p.humanize / 100),
+                    minRetuneMs: p.speed, lockMelodic: true, settleShortNotes: true, spokenAuto: true, natural: true
+                });
+            }
             // Line by line: each line is checked for notes that belong to the song but not to its plain key (a blue note, a lift
             // to the 4th) and keeps them; rapped lines are left as performed. Only for a major or minor key that is known.
             // "key only" (what Autopilot uses): rapped / mixed lines are still found, but no line keeps a note outside the beat's key.

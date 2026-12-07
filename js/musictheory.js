@@ -573,11 +573,32 @@
         // all candidate homes of all tied sets, best first (a single set when there is no tie: exactly the old behaviour)
         const allCands = []; tiedSets.forEach((r) => evals.get(r).cands.forEach((c) => allCands.push(c)));
         allCands.sort((a, b) => b.score - a.score);
+        // The home note's evidence WITHOUT the start and the end of the file: the bass, the chords through the whole file, the chords that prop
+        // them up, the energy on the note and the fit of the whole file's profile to that home. (Used here and for the relative-key naming below.)
+        const homeless = (c) => (W.bass * c.ev.bass + W.chord * c.ev.chord + W.support * c.ev.support + W.energy * c.ev.energy + W.profile * c.ev.profile) * (0.4 + 0.6 * MODE_PRIOR[c.mode]);
+        // v2.32.1: WHERE THE FILE STARTS MUST NOT OUTVOTE EVERYTHING ELSE. The start carries the heaviest single weight (a loop usually begins on its home
+        // chord), so a beat that opens on the relative minor's chord for a bar or two (an intro, a pickup) used to be named after that chord even when the
+        // bass, the chords through the whole file, the ending and the profile of the whole file all said the relative MAJOR. Measured on a real beat
+        // (Greatness, FL Studio export; BandLab and Tunebat both read it as A-flat major): F minor won 1.28 to 1.21 on the start alone, while the other
+        // evidence read A-flat 0.84 against F 0.41 (bass 0.13 vs 0.09, chord time 44% vs 14%, profile 0.96 vs 0.70). When the start-free evidence prefers the
+        // relative key by a clear margin (relativeSwitch, 0.3) AND the end of the file agrees with it (the start says one thing, the end the other, so the
+        // middle decides), the relative key is named first and the other is kept as "also fits". The seven notes
+        // are the same either way, so tuning is unchanged; only the name moves.
+        let switchedFrom = null;
+        const SWITCH = opts.relativeSwitch === false ? Infinity : (opts.relativeSwitch != null ? opts.relativeSwitch : 0.3);
+        {
+            const t0 = allCands[0], relMode = t0.mode === "aeolian" ? "ionian" : t0.mode === "ionian" ? "aeolian" : null;
+            if (relMode) {
+                const relTonic = relMode === "ionian" ? mod12(t0.tonic + 3) : mod12(t0.tonic + 9);
+                const r0 = allCands.find((c) => c.setRoot === t0.setRoot && c.tonic === relTonic && c.mode === relMode);
+                if (r0 && homeless(r0) - homeless(t0) >= SWITCH && r0.ev.end - t0.ev.end >= 0.5) { allCands.splice(allCands.indexOf(r0), 1); allCands.unshift(r0); switchedFrom = t0; }
+            }
+        }
         const cands = allCands, top = cands[0];
         if (top.setRoot !== bestSetRoot) bestSetRoot = top.setRoot;
         const E = evals.get(bestSetRoot);
         const diaIonian = E.diaIonian, chordPc = E.chordPc, chordLog = E.chordLog, chordTot = E.chordTot;
-        const tonicMargin = cands[0].score - cands[1].score;
+        const tonicMargin = switchedFrom ? 0.07 : cands[0].score - cands[1].score;      // a switch is "fairly sure" at best (the start disagrees): confidence about 0.58
         const tonicConfidence = Math.max(0, Math.min(1, tonicMargin / 0.12));
 
         // Spelling that keeps the seven notes right for tuning: dorian etc. are written as the major (ionian) or minor (aeolian) of the same set.
@@ -636,9 +657,8 @@
             const relTonic = top.mode === "aeolian" ? mod12(top.tonic + 3) : top.mode === "ionian" ? mod12(top.tonic + 9) : -1;
             const rel = relTonic < 0 ? null : (evals.get(bestSetRoot).cands.find((c) => c.tonic === relTonic && c.mode === (top.mode === "aeolian" ? "ionian" : "aeolian")) || null);
             if (rel) {
-                const homeless = (c) => (W.bass * c.ev.bass + W.chord * c.ev.chord + W.support * c.ev.support + W.energy * c.ev.energy + W.profile * c.ev.profile) * (0.4 + 0.6 * MODE_PRIOR[c.mode]);
                 const band = opts.relativeBand != null ? opts.relativeBand : 0.15;
-                if (homeless(top) - homeless(rel) < band && !alsoFits.some((f) => f.rootPc === rel.tonic && f.scale === (rel.mode === "aeolian" ? "Minor" : "Major"))) {
+                if ((homeless(top) - homeless(rel) < band || switchedFrom) && !alsoFits.some((f) => f.rootPc === rel.tonic && f.scale === (rel.mode === "aeolian" ? "Minor" : "Major"))) {
                     alsoFits.unshift({ key: NOTE_NAMES[rel.tonic], scale: rel.mode === "aeolian" ? "Minor" : "Major", rootPc: rel.tonic, mode: rel.mode, modeRoot: NOTE_NAMES[rel.tonic], score: rel.score, relative: true });
                     relativeTie = true;
                 }
@@ -712,6 +732,7 @@
             alternatives,
             ambiguous: setTie,
             relativeTie,
+            switched: !!switchedFrom,                      // v2.32.1: the start of the file said the relative key, everything else said this one
             alsoFits,
             alsoAllow: alsoAllowPcs,
             tieNotes: tieNotePcs.sort((a, b) => a - b),

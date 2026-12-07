@@ -500,86 +500,29 @@ function peakSoften(channels, ceilingDb) {
  * Fix at most 1–2 small things, then stop.
  */
 function listenAndCorrect(channels, sr, harshness, ref) {
-  const report = [];
-  let chs = channels.map((c) => Float32Array.from(c));
-  const n = chs[0].length;
-
-  function samplePeak() {
-    let peak = 0;
-    for (const ch of chs) for (let i = 0; i < ch.length; i++) {
-      const a = Math.abs(ch[i]); if (a > peak) peak = a;
-    }
-    return peak;
+  // v2.32.0: the loop lives in listencheck.js (VLListenCheck): listen to the mastered song, correct what is over its limit, listen again,
+  // at most three rounds. The measuring tools come from the Studio engine and the loudness meter.
+  const LC = window.VLListenCheck, MR = window.VLMixReview, studio = window.VLStudio && window.VLStudio.engine;
+  if (!LC) return { channels: channels.map((c) => Float32Array.from(c)), report: ["Listen pass skipped (the listen-check module is missing); the mix was left as it is."], fixes: 0, review: null, check: null };
+  const n = channels[0].length;
+  const hasRef = !!(ref && ref.beat && ref.beat[0] && ref.beat[0].length);
+  let reference = null;
+  if (MR && hasRef) {
+    const MBr = window.VLMixBrain, lim = ref.brain && MBr && MBr.review ? MBr.review(ref.brain) : null;
+    // where the singer sings (the finished vocal, shifted by the alignment offset), so the check can measure the parts without a voice
+    let activity = null;
+    try { if (ref.vocal && ref.vocal[0] && ref.vocal[0].length) activity = MR.activityMap(ref.vocal, sr, ref.offsetSec || 0, n / sr); } catch (e) { activity = null; }
+    reference = { beat: ref.beat, sr: ref.sr || sr, activity, limits: lim ? lim.limits : null, notes: lim ? lim.notes : [] };
   }
-
-  function harshRatio() {
-    // crude: energy of difference after one-pole HP ~6kHz vs full
-    const a = Math.exp(-2 * Math.PI * 6000 / sr);
-    let eFull = 0, eHi = 0;
-    for (const ch of chs) {
-      let lp = 0;
-      for (let i = 0; i < n; i += 4) {
-        const x = ch[i];
-        lp = a * lp + (1 - a) * x;
-        const hi = x - lp;
-        eFull += x * x;
-        eHi += hi * hi;
-      }
-    }
-    if (eFull < 1e-12) return 0;
-    return eHi / eFull;
-  }
-
-  let fixes = 0;
-
-  // 1) Peak safety
-  let peak = samplePeak();
-  const peakDb = peak > 0 ? 20 * Math.log10(peak) : -120;
-  if (peakDb > -0.5 && fixes < 2) {
-    const target = Math.pow(10, -1.2 / 20);
-    const g = target / peak;
-    for (const ch of chs) for (let i = 0; i < n; i++) ch[i] *= g;
-    report.push(`Listen pass: lowered overall level ${(20 * Math.log10(1 / g)).toFixed(1)} dB so peaks stay clean.`);
-    fixes++;
-    peak = samplePeak();
-  }
-
-  // 2) Producer check: bass, low-mids, rumble and left/right balance of the finished mix against the beat it was built on.
-  //    The limits come from the producer brain (genre, voice); every fix is measured again and explained.
-  const MR = window.VLMixReview;
-  let review = null, reviewFixes = 0;
-  if (MR && ref && ref.beat && ref.beat[0] && ref.beat[0].length) {
-    try {
-      const MBr = window.VLMixBrain, lim = ref.brain && MBr && MBr.review ? MBr.review(ref.brain) : null;
-      // where the singer sings (the finished vocal, shifted by the alignment offset), so the check can measure the parts without a voice
-      let activity = null;
-      try { if (ref.vocal && ref.vocal[0] && ref.vocal[0].length) activity = MR.activityMap(ref.vocal, sr, ref.offsetSec || 0, n / sr); } catch (e) { activity = null; }
-      review = MR.review(chs, sr, { reference: ref.beat, referenceSr: ref.sr || sr, activity, limits: lim ? lim.limits : null });
-      report.push(...review.lines);
-      reviewFixes = review.fixes.length;
-      if (lim && review.fixes.length) report.push(...lim.notes);
-    } catch (error) {
-      console.error("Producer check failed:", error);
-      report.push("Producer check skipped (something went wrong); the mix was left as it is.");
-    }
-  }
-
-  // 3) Harsh top: measured as the 4-9 kHz band against the 0.3-3 kHz body over the parts that are playing
-  //    (a smooth mix reads about -15 dB or lower). If it is too bright, a gentle, limited dip around 6 kHz.
-  const studio = window.VLStudio && window.VLStudio.engine;
-  if (studio && studio.calmMixTop && fixes < 2 && harshness !== "off") {
-    const before = studio.measureTop(chs, sr);
-    const top = studio.calmMixTop(chs, sr);
-    if (top.applied) {
-      chs = top.channels;
-      const after = studio.measureTop(chs, sr);
-      report.push(`Listen pass: the top end was bright (${before.medianDb.toFixed(1)} dB against the body, smooth is about -15), so it was eased by ${top.cutDb.toFixed(1)} dB around 6 kHz (now ${after.medianDb.toFixed(1)} dB).`);
-      fixes++;
-    }
-  }
-
-  if (!fixes) report.push(review ? "Listen pass: peaks and top end are clean too." : "Listen pass: mix already measured clean — no extra changes.");
-  return { channels: chs, report, fixes: fixes + reviewFixes, review: review ? review.heard : null };
+  const out = LC.run(channels, sr, {
+    MR, reference, studio, meter: window.VLLevels && window.VLLevels.engine,
+    targetLufs: ref && Number.isFinite(ref.targetLufs) ? ref.targetLufs : null,   // only when the master ran: without it there is no loudness to hold the song to
+    ceilingDb: ref && Number.isFinite(ref.ceilingDb) ? ref.ceilingDb : undefined,
+    harshness
+  });
+  const report = out.lines.slice();
+  if (reference && reference.notes.length && out.passes.some((p) => p.found.some((id) => ["low", "mud", "rumble", "balance"].includes(id)))) report.push(...reference.notes);
+  return { channels: out.channels, report, fixes: out.fixes, review: out.heard, check: { passes: out.passes, settled: out.settled, final: out.final, first: out.firstHeard, shortOfTarget: out.shortOfTarget } };
 }
 
 
@@ -1321,7 +1264,7 @@ async function processAutomix(state, options) {
   }
 
   // 6. Master
-  let masterInfo = null;
+  let masterInfo = null, masterTarget = null;
   if (opt.master) {
     setStatus("Mastering…");
     await nextFrame();
@@ -1329,6 +1272,7 @@ async function processAutomix(state, options) {
     const mbs = brain ? MB.master(brain) : null;
     const userTarget = Number.isFinite(state.masterTargetLufs) ? state.masterTargetLufs : null;
     const target = userTarget != null ? userTarget : (mbs ? mbs.targetLufs : -12);
+    masterTarget = target;
     if (mbs) lines.push(...(userTarget != null ? mbs.notes.slice(1) : mbs.notes));
     const m = Studio.master(channels, sr, Object.assign({ targetLufs: target }, mbs ? { glueOpts: mbs.glueOpts, maxLimiterDb: mbs.maxLimiterDb } : {}));
     channels = m.channels;
@@ -1337,7 +1281,7 @@ async function processAutomix(state, options) {
     lines.push(`Mastered to ${masterInfo.outputLufs.toFixed(1)} LUFS (was ${masterInfo.inputLufs.toFixed(1)}), true peak ${masterInfo.truePeakDb.toFixed(1)} dBTP` +
       (masterInfo.limiterMaxDb >= 0.5 ? `, limiter working up to ${masterInfo.limiterMaxDb.toFixed(1)} dB.` : ", limiter barely needed."));
     if (masterInfo.outputLufs < target - 0.6) {
-      lines.push(`Stopped ${(target - masterInfo.outputLufs).toFixed(1)} LU short of the ${target} LUFS target: getting there would take more than 8 dB of limiting on this track, which would squash the drums. Choose a quieter target for a more open sound.`);
+      lines.push(`Stopped ${(target - masterInfo.outputLufs).toFixed(1)} LU short of the ${target} LUFS target: getting there would take more than ${(mbs ? mbs.maxLimiterDb : 4.5).toFixed(1)} dB of limiting on this track, which would squash the drums. Choose a quieter target for a more open sound.`);
     }
   } else {
     // safety: never hand back a mix that clips
@@ -1441,12 +1385,33 @@ async function processAutomix(state, options) {
   // Listen pass: measure finished mix, fix at most 1–2 small issues
   setStatus("Checking the mix…");
   await nextFrame();
-  let producerCheck = null;
+  let producerCheck = null, listenCheck = null;
   {
-    const qc = listenAndCorrect(channels, sr, harshAuto ? harshAuto.level : (opt.harshness === "auto" ? "standard" : opt.harshness), { beat: beatAsGiven, sr: beat.sampleRate, brain, vocal: vocalChannels, offsetSec: offset });
+    const qc = listenAndCorrect(channels, sr, harshAuto ? harshAuto.level : (opt.harshness === "auto" ? "standard" : opt.harshness), { beat: beatAsGiven, sr: beat.sampleRate, brain, vocal: vocalChannels, offsetSec: offset, targetLufs: masterTarget });
     channels = qc.channels;
     producerCheck = qc.review;
+    listenCheck = qc.check;
     lines.push(...qc.report);
+  }
+
+  // v2.33.0: the key check. Listen to the voice that is IN the song against the beat's key (keylisten.js): is it on the key's notes, and does the
+  // voice as recorded fit this key or another one? It reports; it never changes the key or the voice (the voice is already inside the master).
+  let keyCheck = null;
+  try {
+    const KL = window.VLKeyListen, TuneK = window.VLTune;
+    if (KL && TuneK && TuneK.keyListen && vocalChannels && vocalChannels[0] && vocalChannels[0].length) {
+      const NN = TuneK.noteNames, tl = state.tuneListen || null, used = state.tuneOptionsUsed || state.tuneOptions || null, bk = state.beatKey || null, wasTuned = !!state.tunedVocal;
+      let key = null;
+      if (wasTuned && used && used.rootPc != null) key = { rootPc: used.rootPc, scale: used.scale, refCents: used.refCents || 0, alsoAllow: used.alsoAllow, source: "tune" };
+      else if (bk && bk.key && NN.indexOf(bk.key) >= 0) key = { rootPc: NN.indexOf(bk.key), scale: bk.scale, refCents: (state.tuneOptions && state.tuneOptions.refCents) || 0, alsoAllow: bk.alsoAllow, source: bk.source };
+      setStatus("Listening to the voice against the key…");
+      await nextFrame();
+      keyCheck = await KL.listen(vocalChannels, sr, { tune: TuneK, key, tuned: wasTuned, raw: wasTuned && tl ? { fit: tl.keyFit, inKeyPct: tl.inKeyPct } : null, transposed: !!(wasTuned && tl && tl.transposed) });
+      if (keyCheck) lines.push(...keyCheck.lines);
+    }
+  } catch (error) {
+    console.error("Key check failed:", error);
+    lines.push("Key check skipped (something went wrong); the mix was left as it is.");
   }
 
   // Assert: soft floor must not change length
@@ -1486,6 +1451,8 @@ async function processAutomix(state, options) {
     lines,
     master: masterInfo,
     producerCheck: producerCheck,
+    listenCheck: listenCheck,
+    keyListen: keyCheck ? { status: keyCheck.status, numbers: keyCheck.numbers } : null,
     polish: polish,
     recipe: recipe,
     durationInSec,

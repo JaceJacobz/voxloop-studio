@@ -326,7 +326,14 @@
         if (b.listening) return "Listening to the beat…";
         const i = b.info;
         if (!i) return "";
-        return (i.bpm ? Math.round(i.bpm) + " BPM" : "Tempo ?") + " · " + (i.key ? i.key.label : "Key ?") + (i.genre && i.genre.decided ? " · " + i.genre.label : "");
+        return (i.bpm ? Math.round(i.bpm) + " BPM" : "Tempo ?") + " · " + keyText(i) + (i.genre && i.genre.decided ? " · " + i.genre.label : "");
+    }
+    // v2.32.1: a listened key whose relative major/minor is just as possible is shown with both names ("G# major or F minor"): they are the
+    // same seven notes, and which one counts as home is a judgement call that the other tools of the same kind (BandLab, Tunebat) can make differently.
+    function keyText(i) {
+        if (!i.key) return "Key ?";
+        const k = i.key, rel = i.source && i.source.key === "listened" && Array.isArray(k.alsoFits) ? k.alsoFits.find((f) => f && f.relative && f.key && f.scale) : null;
+        return rel ? k.label + " or " + rel.key + " " + String(rel.scale).toLowerCase() : k.label;
     }
     function buildChip() {
         const slot = $(".studio-beat-slot");

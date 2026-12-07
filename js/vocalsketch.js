@@ -783,7 +783,7 @@
     const hf = S.harmFit && S.harmFit.length ? (S.harmFit.find(c => c.kind === "verse") || S.harmFit[0]) : null;
     const fitWords = hf ? " " + Math.round(hf.fit * 100) + "% of what you sang sits on the chord under it (staying in one key it would be " + Math.round(hf.keyFit * 100) + "%)." : "";
     say("Built a " + (vibeKey ? vibeKey + " " : "") + (beat.styleName || TEMPLATES[beat.genre].name) + " beat in " + NOTE[key.root] + " " + key.scale + " at " + S.bpm + " BPM. The chords follow your " + (fitted.length ? fitted.join(", ") : "melody") + "." + fitWords + (S.groove ? (S.groove.s > 0.6 ? " Your eighth notes swing, so the beat swings." : S.groove.s < 0.25 ? " Your singing is straight, so the groove is straighter." : "") : "") + " Tap Play.");
-    el.mixcard.hidden = false; MIX.beat = null; mixStop();
+    el.mixcard.hidden = false; MIX.beat = null; mixStop(); syncHearLink();
     if (window.VLBLUX) window.VLBLUX.show("beat");
   }
   el.build.addEventListener("click", build);
@@ -904,14 +904,26 @@
     } catch (e) { console.warn(e); mixSay("Could not make the preview: " + e.message, true); }
     finally { MIX.busy = false; el.mixplay.disabled = false; }
   }
+  // v2.32.0: the two saved files (voice + beat, beat alone) get ONE length: they start at the same instant (time 0 = bar 1) and end together, so they
+  // line up when both are dropped into an editor. (The normal export trims the silence at the end of each file on its own, which made the mix longer
+  // than the beat alone whenever the voice rang on after the beat.) The length is where the later of the two sounds ends, plus a quarter second.
+  function soundEnd(chs) { let end = 0; chs.forEach(x => { for (let i = x.length - 1; i > end; i--) { if (Math.abs(x[i]) >= 1e-4) { end = i + 1; break; } } }); return end; }
+  function fitTo(buf, frames) {
+    if (buf.length === frames) return buf;
+    const out = ctx().createBuffer(Math.min(2, buf.numberOfChannels), frames, buf.sampleRate);
+    for (let k = 0; k < out.numberOfChannels; k++) out.getChannelData(k).set(buf.getChannelData(k).subarray(0, Math.min(frames, buf.length)));
+    return out;
+  }
   async function mixSave(beatOnly) {
     if (MIX.busy) return; MIX.busy = true;
     try {
       if (!current || !current.vocalSketch) { mixSay("Build a beat from your voice first.", true); return; }
       if (!await ensureMixBeat()) return;
-      const buf = beatOnly ? MIX.beat : mixBuffer(false), wav = encodeAudioBufferWav(buf, 16), name = exportFileName(current).replace(/\.wav$/, beatOnly ? "" : "-with-voice") + ".wav";
+      const mix = mixBuffer(false), rate = mix.sampleRate;
+      const frames = Math.min(mix.length, Math.max(soundEnd([mix.getChannelData(0), mix.getChannelData(1)]), soundEnd([MIX.beat.getChannelData(0), MIX.beat.getChannelData(Math.min(1, MIX.beat.numberOfChannels - 1))])) + Math.floor(rate * 0.25));
+      const buf = fitTo(beatOnly ? MIX.beat : mix, frames), wav = encodeAudioBufferWav(buf, 16, frames), name = exportFileName(current).replace(/\.wav$/, beatOnly ? "" : "-with-voice") + ".wav";
       downloadBlob(wav.blob, name);
-      mixSay("Saved " + name + (beatOnly ? "" : " (voice timing " + (MIX.nudge > 0 ? "+" : "") + MIX.nudge + " ms)") + ".");
+      mixSay("Saved " + name + (beatOnly ? "" : " (voice timing " + (MIX.nudge > 0 ? "+" : "") + MIX.nudge + " ms)") + ". The two files start together and are the same length, so they line up in an editor.");
     } catch (e) { console.warn(e); mixSay("Could not save: " + e.message, true); }
     finally { MIX.busy = false; }
   }
@@ -921,6 +933,22 @@
   el.voicelvl.addEventListener("change", () => { if (MIX.src) { mixStop(); mixPlay(); } });
   el.mixsave.addEventListener("click", () => mixSave(false)); el.beatsave.addEventListener("click", () => mixSave(true));
   nudgeLabel();
+
+  // v2.32.0: a build lands on the Beat tab (to Play), and card 5 lives in the Sketch tab, so the voice + beat preview could not be found.
+  // A short bar at the top of the Beat tab leads back to it: one tap opens card 5 and starts the preview. Shown only while the beat on screen is a Vocal Sketch beat.
+  const hearLink = document.createElement("div");
+  hearLink.className = "vs-hearlink"; hearLink.dataset.bluxTab = "beat"; hearLink.hidden = true;
+  hearLink.innerHTML = '<span class="vs-hearlink-text">This preview plays the beat alone. Hear your recording on top of it, and nudge it if it feels early or late.</span><button type="button" class="vs-hearlink-btn" id="vs-hearlink">Hear it with your voice</button>';
+  (function () { const lay = document.querySelector("#mode-beatlab .beatlab-layout"); if (lay) lay.insertBefore(hearLink, lay.children[1] || null); else if (panel.parentNode) panel.parentNode.insertBefore(hearLink, panel); })();
+  const hearLinkWanted = () => typeof current !== "undefined" && !!(current && current.vocalSketch) && S.takes.some(t => t.state === "ready");
+  const syncHearLink = () => { const want = hearLinkWanted(); if (hearLink.hidden === want) hearLink.hidden = !want; };
+  hearLink.querySelector("button").addEventListener("click", () => {
+    if (window.VLBLUX) window.VLBLUX.show("sketch", false);
+    try { el.mixcard.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) { /* no scroll */ }
+    mixPlay();
+  });
+  document.addEventListener("blux-tab", syncHearLink);
+  setInterval(syncHearLink, 1000);           // a new beat from the Beat tab takes the bar away again (cheap: two property reads)
 
   // ---------- drafts: the takes travel with the beat ----------
   function to16(t) {

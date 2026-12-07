@@ -56,18 +56,23 @@
 
     function announce() { try { window.dispatchEvent(new CustomEvent("vl-key-changed")); } catch (e) { /* ignore */ } }
 
-    /** Make `alt` ({key, scale}) the beat's key. It is recorded as "set by you": exact, never second-guessed. */
-    function swapTo(alt) {
-        var S = window.VLState, bk = S && S.beatKey; if (!bk || !alt || pcOf(alt.key) < 0) return false;
+    /** Make `alt` ({key, scale}) the beat's key. It is recorded as "set by you": exact, never second-guessed.
+     *  opts.asked (v2.34.0): you answered Autopilot's "is this the beat's key?" question; works even when no key was found, and answering with the same key
+     *  it guessed simply confirms it (no "you switched this" line). */
+    function swapTo(alt, opts) {
+        var S = window.VLState, bk = S && S.beatKey; opts = opts || {};
+        if (!S || !alt || pcOf(alt.key) < 0) return false;
+        if (!bk && !opts.asked) return false;
         var minor = String(alt.scale).toLowerCase().indexOf("min") === 0;
         var kv0 = $("beat-key"), sm0 = kv0 && kv0.parentElement && kv0.parentElement.querySelector("small");
-        var before = { statusText: sm0 ? sm0.textContent : "", key: bk.key, scale: bk.scale, source: bk.source, confidence: bk.confidence, alsoFits: bk.alsoFits, alsoAllow: bk.alsoAllow, mode: bk.mode, modeRoot: bk.modeRoot };
-        S.beatKey = Object.assign({}, bk, {
+        var same = !!(bk && bk.key === alt.key && String(bk.scale).toLowerCase() === (minor ? "minor" : "major"));
+        var before = bk && bk.key ? { statusText: sm0 ? sm0.textContent : "", key: bk.key, scale: bk.scale, source: bk.source, confidence: bk.confidence, alsoFits: bk.alsoFits, alsoAllow: bk.alsoAllow, mode: bk.mode, modeRoot: bk.modeRoot } : null;
+        S.beatKey = Object.assign({}, bk || {}, {
             key: alt.key, scale: minor ? "Minor" : "Major", rootPc: pcOf(alt.key), mode: minor ? "aeolian" : "ionian", modeRoot: alt.key,
-            confidence: 1, source: "set by you", alsoFits: [], alsoAllow: [], swappedFrom: before
+            confidence: 1, source: "set by you", alsoFits: [], alsoAllow: [], tieNotes: [], swappedFrom: same ? null : before, askedYou: !!opts.asked
         });
         var kv = $("beat-key"); if (kv) kv.textContent = alt.key + " " + (minor ? "Minor" : "Major");
-        setStatus("Set by you • exact");
+        setStatus(opts.asked ? "Set by you when asked • exact" : "Set by you • exact");
         render(); announce();
         return true;
     }

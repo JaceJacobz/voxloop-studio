@@ -64,10 +64,10 @@ ok(a.corrected === b.corrected && a.partial === b.partial && a.skipped === b.ski
 //    take less natural (no more big pitch jumps than the raw take, vibrato mostly kept).
 const distKey = (m) => { let b = 1e9; for (const pc of inKey) { let d = ((m - pc) % 12 + 12) % 12; d = Math.min(d, 12 - d); b = Math.min(b, d * 100); } return b; };
 const med = (a) => { a = a.filter((x) => !isNaN(x)).sort((p, q) => p - q); return a.length ? a[a.length >> 1] : NaN; };
-function flow(seed, tonic, secs) {                                                 // fast melodic flow: short notes, each sliding, in a clashing key
+function flow(seed, tonic, secs, shortShare) {                                                 // fast melodic flow: short notes, each sliding, in a clashing key
   let sd = seed; const rnd = () => { sd = (sd * 1664525 + 1013904223) >>> 0; return sd / 4294967296; };
   const degs = [0, 2, 4, 5, 7, 9, 11], pl = []; let t = 0.3, dg = 4;
-  while (t < secs) { dg = Math.max(0, Math.min(13, dg + Math.round((rnd() - 0.5) * 5))); const m = tonic + 12 * Math.floor(dg / 7) + degs[dg % 7], dur = 0.11 + rnd() * 0.25, gl = (rnd() < 0.5 ? -1 : 1) * 0.35;
+  while (t < secs) { dg = Math.max(0, Math.min(13, dg + Math.round((rnd() - 0.5) * 5))); const m = tonic + 12 * Math.floor(dg / 7) + degs[dg % 7], dur = (shortShare && rnd() < shortShare) ? 0.045 + rnd() * 0.02 : 0.11 + rnd() * 0.25, gl = (rnd() < 0.5 ? -1 : 1) * 0.35;
     pl.push({ t0: t, dur, vowel: Math.floor(rnd() * 5), hz: (tt) => 440 * Math.pow(2, (m + gl * (Math.min(1, tt / dur) * 2 - 1) - 69) / 12) }); t += dur + 0.03 + (rnd() < 0.12 ? 0.4 : 0); }
   return pl;
 }
@@ -81,11 +81,15 @@ function coreStats(o) {
 }
 let rawJumps = 0, pv = NaN; for (const m of t0.midi) { if (isNaN(m)) { pv = NaN; continue; } if (!isNaN(pv) && Math.abs(m - pv) * 100 > 100) rawJumps++; pv = m; }
 const cur = coreStats({ glideShort: false }), land = coreStats({ lockMelodic: true, settleShortNotes: true });
-ok(land.w10 >= cur.w10 + 0.03, "landing every note puts more held notes within 10 cents of the key", Math.round(100 * cur.w10) + "% -> " + Math.round(100 * land.w10) + "%");
+ok(land.w10 >= cur.w10 && (land.w10 >= cur.w10 + 0.03 || land.w10 >= 0.97), "landing every note puts more held notes within 10 cents of the key (or they are already at 97%+)", Math.round(100 * cur.w10) + "% -> " + Math.round(100 * land.w10) + "%");
 ok(land.w25 >= cur.w25, "...and within 25 cents", Math.round(100 * cur.w25) + "% -> " + Math.round(100 * land.w25) + "%");
 // snapping notes onto discrete pitches creates some real note-to-note steps, so allow a modest rise (on the real vocal it FELL: 29 -> 20)
 ok(land.jumps <= rawJumps * 1.25 + 2, "...without a pile of extra big pitch jumps (no stair-stepping)", "raw " + rawJumps + ", landed " + land.jumps);
-ok(land.glided > 0 && cur.glided === 0, "fast-slide fragments glide instead of being snapped (and not when glide is off)", "glided " + land.glided);
+// (v2.31.2: the tracker no longer invents short fragments out of harmonic misreads, so this flow has genuinely short slides, about 50 ms, in it)
+const fv2 = S.render(flow(8, 55, 24, 0.25), { tract: 1, sibHz: 5400, seed: 3 });
+const glided = (o) => eng.process([fv2.x], fv2.sr, Object.assign({}, base, { spokenAuto: true }, o)).selective.glided || 0;
+const glOn = glided({ lockMelodic: true, settleShortNotes: true }), glOff = glided({ glideShort: false });
+ok(glOn > 0 && glOff === 0, "fast-slide fragments glide instead of being snapped (and not when glide is off)", "glided " + glOn + " (off: " + glOff + ")");
 const offSw = coreStats({ lockMelodic: false, settleShortNotes: false, glideShort: false });
 ok(Math.abs(offSw.w10 - cur.w10) < 0.01 && offSw.glided === 0, "with the switch off it behaves as before");
 console.log(pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);

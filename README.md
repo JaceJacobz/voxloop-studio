@@ -1457,3 +1457,221 @@ You asked three things about Autopilot: does it read the genre perfectly, does i
   - **It tunes exactly to whatever key the beat is read as.** If the beat's key reading is wrong, or two keys fit equally ("Also fits"), the voice goes exactly to the wrong or the shared notes. A key you set, or one from the Beat Lab, is exact; that is still the one-tap fix.
   - **With no key in the beat at all** the singing is still the only thing to go on (the report says so).
   - **Genre:** see the table. Measured on generated beats and four real ones, not on a large set of real songs.
+
+## v2.31.2 (Autopilot lands every sung note exactly, the pitch tracker stops misreading bright voices, and your Style choice is obeyed)
+
+You asked three things: is key and pitch detection perfect, why does the tuning land only "very close" instead of exactly, and does Autopilot use the Style you pick. Measured answers first, then what changed.
+
+- **Is detection perfect? No. Measured numbers (all on generated test material, no real recordings):**
+  - **Pitch (the tracker that every tuning step stands on).** On 76,909 frames from 7 synthetic singers (male, female, a very bright high voice, with vibrato, scoops and noise) the old tracker read **91.5%** of frames within 10 cents of the designed pitch. The other 8.5% were harmonic misreads: a bright voice repeats every half or third of its real period, so the first dip in the pitch analysis (YIN) was a harmonic and the note was read an octave or 19 semitones too high. Now **99.80%**; the 0.20% left are 155 frames read an octave too high on the brightest high voice, and none is read too low.
+  - **Key of the beat.** 84 Beat Lab beats (6 genres, 3 modes), read by the real key engine: **35 got the exact name** (41.7%); **44 got a different name for the same seven notes** (25 as the relative major or minor, 19 Dorian beats read as the major key a tone below), which changes nothing for the tuner; **5 were wrong** (6.0%: a minor read as a neighbouring major, two Dorian beats). So **79 of 84 (94.0%) gave the tuner the right notes.** All 5 wrong ones came with a confidence of 0.2 or lower (the engine itself said it was unsure). A beat made in the Beat Lab never goes through this: its key is handed over and is exact.
+  - **Not measured:** real singers, real mixes, a beat in a key that changes. "Top notch" is not proven by this, and I will not call it 100%.
+- **Why the tuning landed only "very close" (three reasons, all closed for Autopilot's run).**
+  1. **Notes that were already near the key were left alone** (the Selective zone, 4 to 6 cents) and the rest were pulled only a part of the way (a "dead zone" plus a blend with the frame error). Now `exact: true`: no leave-alone zone, no dead zone, the whole note goes to its key note.
+  2. **The note's centre was measured roughly** (the median of the middle of the note), which is 10 cents out on a note with vibrato, and a note that scooped up into place dragged its centre down. New `refineCentres` skips the scoop and the drop, keeps the frames around the level the note settles on and, when there is a vibrato, fits it (centre plus a 4.5 to 7.5 Hz wobble) and takes the true middle.
+  3. **A slow retune speed** (genre and style set 40 to 70 ms) spent the first part of every note still arriving. In exact mode the move onto the note is capped at **30 ms** (measured: 25 to 30 ms lands 98% within 5 cents, 55 ms only 94%). Humanize now sets how much of the wobble inside a held note is calmed (flatten 0.89 at the polished default); the middle of the note is exact either way.
+- **Measured (4 synthetic singers x 2 seeds = 480 notes, a pitch estimator that is independent of the app's tracker reads the output; `ref/exact7.js`, `tests/tuneexact.test.js`):**
+
+  | | mean centre error | middle of the note within 5 cents | within 3 cents |
+  |---|---|---|---|
+  | As sung | 18.7 c | 19% | 11% |
+  | Studio Autopilot, old landing | 5.1 c | 72% | 56% |
+  | **Studio Autopilot, exact** | **1.6 c** | **98%** | 95% |
+  | **Pipeline Autopilot, exact** | **1.5 c** | **98%** | 93% |
+
+  Notes sung without vibrato: 100% within 3 cents in Studio, 96% in Pipeline. A perfect take stays perfect (mean 0.0 c). In a take with sung and rapped parts the sung notes land (100% within 5 cents) and the rapped part is bit-for-bit unchanged.
+- **Rapped parts (your question "I think the rapped part is normal").** Checked and left as it was: a rapped line stays as performed in exact mode, in a rap-only take and in a sung + rapped one (the rapped region changed by 0.0%). A take judged **sung** is now tuned in full (the old "not fully sure it is singing, so 87%" hold-back is gone, because the line-by-line listening already leaves rapped lines alone); a take judged **sung and rapped** gets exact sung lines; a take it **cannot tell** is still held back and not exact; a **rap** is still left untuned.
+- **"Already close, so skipped" is gone in Studio Autopilot.** It used to skip the tuner when 90% of the singing was within 10 cents. The tuner's job is to land every note, every time, so it now always runs; a note already on its note is left where it is.
+- **Autopilot uses the Style you choose.** The Mix step's Style ("Auto-detect from my beat", Universal, Afrobeats / Amapiano, Trap / Drill, Rap / Hip-Hop, R&B / Melodic, Clean / Natural) used to be put back to "Auto-detect" by Autopilot, and both Autopilots used their own reading of the beat. Now, while the Style is anything but "Auto-detect", the Pipeline Autopilot (profile, tuning, mix and master) and the Studio's beat reading (`VLBrain.analyzeBeat`) use your choice, and the report says so. The detection itself is unchanged and still not perfect (see the genre table in v2.31.1); improving it comes after the beat work. **There is no separate genre picker on the Studio screen**: the Mix step's Style is the only place to choose.
+- **Tracker details.** `trackPitch` now checks a dip that is not crisp (0.025 or more) against two or three times its lag; it switches only when that lag is at least twice as deep **and** the lag one and a half times the found one is clearly out of step (above 1.5). `cleanTrack` drops a frame at the edge of a note (or a blip inside it) that is over 4 semitones from a steady run of frames on its own side (a 3rd-harmonic read is 19 semitones up); a real leap to a new note is kept. **Processed audio is not checked** (`{ guard: false }`): a signal that was itself pitch-shifted repeats every second grain almost exactly, and the check made the second half of a 12-semitone lowering come out two octaves down, so `applyShift`'s re-track and the test detune pass opt out.
+- **Tests.** New `tests/tuneexact.test.js` (20 checks: tracker on bright voices, never an octave too low, `cleanTrack`, Studio and Pipeline exact landing, a perfect take, a sung + rapped take, the decision), new `tests/stylechoice.test.js` (9 checks), helper `tests/exactlib.js` (the independent pitch estimator and the test singers). `tests/spoken.test.js`: the "within 10 cents" check now accepts a take already at 97%+ (the better tracker leaves less to gain), and the "fast-slide fragments glide" check uses genuinely short slides (it used to get its fragments from tracker misreads, which no longer happen).
+- **Files:** changed `js/pitchcorrect.js`, `js/fxrack-dsp.js`, `js/fxbrain.js`, `js/autodecide.js`, `js/tune.js`, `js/autopilot.js`, `tests/spoken.test.js`, `README.md`, `sw.js` (rebuilt); new `tests/tuneexact.test.js`, `tests/stylechoice.test.js`, `tests/exactlib.js`.
+- **Globals:** none added. New options on the tune engine: `exact`, `guard` (false turns the harmonic check off); new Studio Tune choice `Landing: natural | exact` (default natural: a hand-tuned take is unchanged); new flag `S.autopilotExact`; `AutoDecide.tuneDecision` takes `exact` and returns `exact`.
+- **What changes for what you already have:** nothing stored changes. A Studio project keeps its Tune plugin as it is (landing natural); only new Autopilot runs use exact. A hand-started Pipeline tune follows your sliders and boxes as before. Autopilot results will differ from before: notes that used to be left a few cents off now sit on the note, and a take that used to be skipped as "already close" is tuned.
+- **Honest limits:**
+  - **Synthetic voices only.** Every number above is from generated singers read by a second estimator. A real voice (breath, a wide vibrato, a rough take, a noisy room) was not measured, and I cannot hear it. A tuner that puts every note exactly on its note will sound more "tuned" than before, on purpose; if it is too much on a real take, raise Humanize (it calms less of the wobble) or tune by hand with Landing: natural.
+  - **One note in about 240 still lands a semitone off** in the test: a note sung almost straight into the next one a semitone away is read as one long note and goes to the nearer key note. Not fixed.
+  - **A wrong key is tuned to exactly.** 5 of 84 test beats had the wrong notes (all flagged unsure); a key you set or one from the Beat Lab is exact.
+  - **The tracker still reads about 0.2% of frames an octave too high on a very bright high voice.** The tuner folds octaves, so this rarely changes a note, but it is not zero.
+
+## v2.32.0 (a listen-check after mastering that corrects and listens again; the voice + beat preview is easy to find and saves two aligned files; the mallet octave fix re-checked)
+
+You asked for three things first. Two of them already existed and the task list had them as open; the third was real work. Status of each, plainly:
+
+| Request | What was true | What this version does |
+|---|---|---|
+| **A listen-check after mastering that triggers a correction** | It existed (`listenAndCorrect`) but almost never corrected anything. | Rebuilt as a bounded **listen → correct → listen again** loop (`js/listencheck.js`). |
+| **A voice-plus-beat preview with nudge** | Already built in v2.21.0 / v2.21.1 (Vocal Sketch card 5, "Hear it with your voice"). No saved test. | Tested end to end in a browser (new `tests/e2e/vsmix.js`, 26 checks). Two gaps found and fixed (below). |
+| **Octave fix for marimba, vibraphone and similar** | Already done in v2.25.5 (`INSTRUMENT_SOUNDS_ABOVE_LABEL` in `js/instrumentbank.js`). | Re-measured, nothing to change. |
+
+### 1. The listen-check after mastering (#71)
+
+- **Why it never corrected (measured on two full Autopilot songs, then read in the code).**
+  1. **Its peak test was dead code.** It fired above -0.5 dBFS *sample* peak, but the master guarantees -1.1 dBTP, so after mastering it could not fire. A fix that gave loudness back could also push the *true* peak over the ceiling, and nobody looked.
+  2. **It never looked at loudness.** The two songs the master stopped 2.7 and 3.2 LU short of their target were both reported as "peaks and top end are clean too".
+  3. **It listened once.** A fix that fell short of its limit (a cap, a prediction that was a little off) was reported as done and never measured against the limit again; there was no record of what it had heard.
+  4. **The tonal limits are loose when a voice sings the whole song** (the voice cannot be left out of the measuring, so the allowance is +3.5 to +4.5 dB over the beat). Both test songs read inside them (bass -5.9 / -2.0 dB, low-mids -0.7 / +2.2 dB against the beat). That one is by design (v2.25.x) and is **not changed**: a normal song should not be "corrected".
+- **What it does now** (`VLListenCheck.run`, called from `listenAndCorrect` in `js/automix-vl.js`). Each round it listens to the finished master (true peak, loudness against the target the producer brain chose, rumble / bass / low-mids / left-right against the beat, top end), corrects what is over its limit with the smallest fix, **listens again**, and goes round once more only if that round changed something. At most **three rounds**; a round that changes nothing ends it.
+  - **True peak** over the ceiling (-1.0 dBTP, the master's own): the song is turned down by the overshoot. (Catches overs caused by a gain-back after a fix.)
+  - **Loudness**: when the song is more than 0.8 LU under the target **and** there is at least 0.4 dB of true-peak headroom, it is raised into the headroom (never closer than 0.15 dB to the ceiling, never more than **1.5 dB in total over all rounds**, gain only, no extra limiting). When there is no headroom (the usual case after this master, which refuses to squash the drums) nothing is changed and the report **says so** instead of "clean".
+  - **Tonal** (rumble, bass, low-mids, left/right): the existing producer check (`js/mixreview.js`), now run inside the loop. It measures again after its fix and takes back a fix that did not help; the loop then measures the result against the limit and goes round again if it is still over. The bass and low-mid cuts share **one cap of 4.5 dB each across all rounds**.
+  - **Top end**: the existing gentle dip around 6 kHz, once.
+  - **The report** (in the Mix summary lines) names what was heard, what was done, and "Listened again after fixing (N rounds): bass +x dB against your beat, low-mids ..., true peak ..., LUFS ...". On a clean song: "Listen pass: true peak -1.1 dBTP (ceiling -1.0), -14.2 LUFS (target ...), top end ... dB against the body." `state.mixReport.listenCheck` keeps every round (`found`, `did`, before/after readings) for tests and for you.
+- **Small fix on the way:** the master's "Stopped N LU short ... would take more than 8 dB of limiting" used a fixed 8; it now prints the limiter budget actually used (about 4.5 to 4.7 dB).
+- **Measured (`tests/listencheck.test.js`, 38 checks).** Songs go through the **real master** first (faults are put in before it, except sub-rumble, which the master's own low-end tidy would have removed, so that one is added after it), then the loop:
+  - a good song (-12.5 LUFS, -1.20 dBTP): untouched, one round, the audio unchanged;
+  - boomy bass, muddy low-mids, sub rumble, one side louder: each found in round 1, fixed, measured again inside its limit, settled in two rounds, true peak at or under the ceiling;
+  - a true peak at +0.60 dBTP (a mastered song turned up 1.8 dB): turned down to -1.02 dBTP;
+  - 1.4 dB quiet with 1.6 dB of headroom: raised 1.40 dB to the -12.5 LUFS target (true peak -1.20); 7 dB quiet: raised by the cap only (1.50 dB over two rounds) and the report says it is still 5.5 LU under; a master that really fell 6.3 LU short with 0.1 dB of headroom: not touched, and the report says why;
+  - a +16 dB bass-shelf fault: two rounds, bass-to-body dropped 3.95 dB in total, inside the 4.5 dB cap (the case where the cap is *used up* and the loop has to stop short was not reached by this test; the cap is passed into each round and a fix with no cap left is skipped, but that path has no test of its own);
+  - several faults at once (muddy low-mids, a quieter side, bass on one side): found together in round 1, settled in two rounds, bass +0.1 and low-mids +1.4 dB against limits of +2;
+  - no beat to compare with / no target / no tools at all: still correct, nothing throws; output finite and the same length; the input arrays are never changed.
+- **Full Autopilot in Chromium (2 songs, a sung one and a noisy rapped one):** both ran through the new loop with no page errors; both were settled in **one round** with no correction (true peak -1.1 dBTP, -14.2 and -15.2 LUFS), and both now carry the honest "ended 2.7 / 3.2 LU under the target with only 0.1 dB of true-peak headroom, so it was left as it is" line instead of "clean". **No real-song run triggered a correction**, so the correcting paths are proven on deliberately faulty test mixes only.
+
+### 2. Voice + beat preview with nudge (#42)
+
+Already there since v2.21.0: Vocal Sketch card 5 renders the beat once (same path as the Download button), lays every take on it at the right place, plays it, nudges the voice in 10 ms steps (-500 to +500 ms, default +10), and saves the mix and the beat alone as WAV. What was missing was proof and two details.
+
+- **New `tests/e2e/vsmix.js` (26 checks, Chromium at 400 px, a recorded saxophone as the demo take).** The first sung sound lands at 10.2235 s against 10.2228 s expected (placement arithmetic checked against the take's own onset); +20 ms of nudge moves it 20.05 ms, the left arrow moves it earlier by 20.05 ms; two taps show +30 ms and restart the playing preview; the nudge stops at ±500; both saves work; **far from the voice the saved mix is the beat times one gain (-73 dB residual), and what is left on top of the beat correlates 0.999 with the placed voice**, so the nudge is really in the saved file; the beat-alone file equals the beat (16-bit rounding); the mix peaks at 0.84; no sideways scrolling; every button is 44 px tall.
+- **Found: it was easy to miss.** "Build my beat" moves you to the Beat tab (to Play), the card lives in the Sketch tab, and leaving Sketch stops the preview. **Fixed:** a bar at the top of the Beat tab ("Hear it with your voice") appears while the beat on screen is a Vocal Sketch beat; one tap opens card 5 and starts the preview. It goes away when a different beat is on screen. (`js/vocalsketch.js`, `css/vocalsketch.css`.)
+- **Found: the two saved files could have different lengths.** The WAV encoder trims the silence at the end of each file on its own, so the mix could be longer than the beat alone. **Fixed:** both files now get one length (where the later of the two sounds ends, plus a quarter second), start at the same instant (bar 1 = time 0) and end together, so they line up when dropped into an editor.
+
+### 3. Octave fix for marimba, vibraphone, kalimba, mbira, balafon, glockenspiel (#63)
+
+Done in v2.25.5; this version only re-checks it. Re-measured by spectrum (strongest partial, 32768-point FFT after the attack): **every readable recording of the six sits 12 semitones above its label** (marimba 9 of 10, vibraphone 5 of 7, kalimba 10 of 11, mbira 8 of 8, balafon 6 of 6, glockenspiel 3 of 3; the 4 others are overtone-dominated lowest notes or near-silent, not a different offset), while the controls read exact (xylophone 8 of 8 at +0). Then 18 notes (3 registers x 6 instruments) were played through the **real Beat Lab engine** (`SampledInstrument` in `Tone.Offline`): 16 of 18 came out within 0.55 semitones of the note asked for; one (vibraphone 56) was confirmed by a harmonic comb (56.0); **one (the kalimba's lowest note) could not be read by either method**. All users of the recordings go through `instrumentSet()` (Beat Lab engine, fills, Studio's guest instruments, Vocal Sketch's demo take), so nothing plays the unshifted recording. **Effect on drafts (unchanged since v2.25.5):** drafts store notes, not audio, so beats and drafts that use these six now sound one octave lower than before, and log-drum lines on marimba or balafon sit in the real log-drum register. **A person has to listen to this.**
+
+### Files, tests, globals
+
+- **New:** `js/listencheck.js` (`window.VLListenCheck`), `tests/listencheck.test.js`, `tests/e2e/vsmix.js`. **Changed:** `js/automix-vl.js` (`listenAndCorrect` now calls the loop; the master target is passed in; `state.mixReport.listenCheck`; the limiter figure in the "stopped short" line), `js/mixreview.js` (`heard.cuts`; a fix whose cap is used up is skipped), `js/vocalsketch.js`, `css/vocalsketch.css`, `index.html` (one script tag, `listencheck.js` after `mixreview.js`), `README.md`, `sw.js` (rebuilt). New global: `VLListenCheck`. No name clashes.
+- **Tests:** all 35 unit test files pass (this version's `listencheck.test.js` is one of them) and `tests/e2e/vsmix.js` passes; `tests/e2e/latency.js` (which also drives Vocal Sketch) was re-run as a regression check.
+- **What changes for what you already have:** nothing stored. New Autopilot / Automix runs show a different last report line, and in a song that is quieter than its target with true-peak headroom the check may raise it by up to 1.5 dB; a song over the true-peak ceiling is turned down to it. Vocal Sketch drafts are unchanged.
+
+### Honest limits
+
+- **I cannot hear audio.** Every number above is a measurement on synthetic songs and a synthetic demo take, not a listening test.
+- **The correcting paths of the listen-check have not fired on a real song** (two full Autopilot songs, both clean in one round). They are proven on mastered test mixes with faults put in on purpose.
+- **Voice against beat is still not judged after mastering.** The finished file has no separate voice to measure, so a voice that ended up too loud or too quiet is not caught here (it is set earlier, by the level step).
+- **Loudness is only given back into real headroom** (cap 1.5 dB). Reaching a loud target by limiting harder is the master's decision and it declines on purpose; a quieter target is the honest answer, and the report says so.
+- **The Vocal Sketch preview has not been compared by ear** with the saved file (both come from the same buffer), and not tried through a real phone speaker.
+
+## v2.32.1 (the key name: a beat that opens on the minor chord but lives on the major chord is named after the major; both names on the Studio chip)
+
+You sent a beat (`GREATNESS-song.mp3`) that BandLab and Tunebat both read as **A-flat major** (115 BPM), and Voxloop read as **F minor** (115 BPM). Plainly: your screenshot says F *minor*, not F major. F minor and A-flat major are **relative keys: the same seven notes**, so the tuning was never wrong, only the *name*. That name is the thing you read, so it matters, but it is a different bug from "detects the wrong notes".
+
+- **What the engine saw (measured on your file, `ref`-side probe printing every candidate's evidence).** The notes were right (the seven notes of A-flat major). For the home note, F minor beat G# (A-flat) major 1.279 to 1.209, and it won on **one cue only: where the file starts** (0.73 for F against 0.10; the start has the heaviest weight of all, 1.2). Everything else in the file said A-flat: chord time 44% against 14%, bass 0.13 against 0.09, the fit of the whole file's profile 0.96 against 0.70, and the file's **ending** rests on A-flat (1 against 0). Without the start and end, the evidence read A-flat 0.84 against F 0.41.
+- **The fix (`js/musictheory.js`, `analyzeKey`).** When the start and the end of the file disagree, the middle decides: if the relative key is ahead on the evidence that leaves out the start and the end by a clear margin (0.3) **and** the end of the file rests on it (end evidence at least 0.5 higher), the relative key is named first and the other stays in "also fits". Home-note confidence is capped at "fairly sure" (0.5 to 0.6; 0.58 on your beat). Options: `relativeSwitch` (default 0.3, `false` turns it off). The result carries `switched: true`.
+- **The Studio chip (`js/editing.js`).** A *listened* key whose relative major or minor is just as possible now shows both names: **"115 BPM · G# major or F minor · Universal"** (loaded in the real Studio in Chromium: exactly that, no page errors). A key set by you or from the Beat Lab is shown as before. (The app writes sharps, so A-flat is shown as G#.)
+- **Measured.**
+  - Your beat: F minor (before) to **G# major** (now), tempo 115 BPM like BandLab. The same seven notes either way.
+  - New `tests/keystart.test.js` (43 checks): synthetic eight-bar loops that open on the minor chord for two bars and then live on and end on the major chord went from the minor name to the major name in all 6 tests (F, C and D minor tonics, two drum patterns), with the seven notes and tuning unchanged and "also fits" kept; loops that open on the minor chord for three of eight bars, or rest on the minor chord, **stay minor**; the five ordinary loop shapes x 6 keys (30 loops) **keep every name** (0 changed). All 36 unit test files pass.
+  - The 84 Beat Lab beats (`ref/keycheck.json`): the 52 where the relative key was a close call were rendered and read again: **0 labels changed**, so the counts stay exactly what they were: 35 exact name, 44 same seven notes under the relative name, 5 wrong notes. The earlier Lavida Loca file stays B major (its ending carries no evidence, so the rule does not fire).
+- **What this does not fix (stated plainly).**
+  - **This rule was set from one real beat plus synthetic loops.** It fixes the "opens on one chord, rests on its relative" shape. It does not make relative-key naming reliable in general: on the 84 Beat Lab beats 26 minor beats were named after their relative major and 20 dorian ones too (most of the 44 "same notes, different name"), and that pattern did not change. The Beat Lab's own label is not a ground truth either (a minor loop that spends its time on the major chord is genuinely ambiguous), and BandLab and Tunebat can also be wrong on a beat like this: what we know is that on this one beat they agree with each other and with the middle of the file.
+  - Tuning, "also fits" and the key card were untouched; naming that depends on which key sounds "home" can still come out either way on a loop with no clear resting chord, which is why the chip now says both.
+
+## v2.33.0 (a key check after the master: is the voice that is in the song in the beat's key?)
+
+You asked two things after the key fix: whether Voxloop had been tuning every vocal to the wrong key, and whether the listen after mastering should also check that the voice is in the key of the beat. Answers first, then what was built.
+
+**Has it been tuning vocals to the wrong key?** For the Greatness case, no. The tuner is not given a key *name*: `scaleMask(rootPc, scale, alsoAllow)` in `js/pitchcorrect.js` turns it into the **seven allowed notes**, and F minor and A-flat major (G#) give the same seven. The name only moved the label and one soft preference in the harmony's chord guess (`vocaldsp.js`, 0.2 against 0.12). Where tuning *can* go wrong is when the **notes** are wrong: on the 84 Beat Lab beats, 5 had the wrong seven notes (about 6%); a beat that plays only part of its scale can also leave one note undecided (that case already allows both notes, `alsoAllow`). On the real beats I have (Greatness, the Lavida Loca beat) the notes were right. How often it happens on random beats from the internet is not known yet: that is what your testing will show.
+
+**What the listen-check did not do before.** It heard true peak, loudness, bass, low-mids, rumble, left/right and the top end, and nothing about the singing. The Tune step already warns when the *recorded* voice fits another key better, but only on the Tune card; nothing re-listened to the finished voice.
+
+### What it does now (`js/keylisten.js`, `keyListen` in `js/pitchcorrect.js`, hooked into `js/automix-vl.js` after the listen-check)
+
+It listens to the voice that is **in the song** (the tuned vocal as it went into the mix), with the tuner's own pitch tracker, in the background worker:
+1. **The finished voice against the key's seven notes:** how much of the singing is on them, how far the held notes sit from the middle of a note, which notes are out of key. Reported as e.g. *"Key check: the voice in the song sits in the beat's key. 99% of the singing is on the notes of A minor, which are also the notes of C major; the held notes sit 1 cent from the middle of a note on average."*
+2. **The voice as recorded against every key** (the Tune step's `keyFit`, now kept for this, or measured here if the voice was not tuned): if another key's seven notes explain the singing clearly better than the beat's key (12 points better and at least 75% of the notes), it says so first: *"Key check, doubt: as recorded, 93% of your notes fit F minor / G# major but only 46% fit D major ... either the beat's key was read wrong (set it by hand under the key card and run again), or you sang in another key than the beat."* It is not raised when the tuner moved the whole voice into the key on purpose, or when the voice fits no key clearly (any key explains about 60 to 70% of a voice that is in none).
+3. **Not judged:** under 4 s of voice, under 8 held notes, or under 0.45 held notes a second (a rap or spoken part has no notes to check against a key). The line says so.
+
+The verdict and numbers are also kept in `state.mixReport.keyListen` (`status`: in-key, off-key, doubt, skipped, no-key).
+
+**What it does not do, plainly.**
+- **It reports; it does not change the key or the voice.** The voice is already inside the master, and the key is never moved because of the notes sung (a singer who is off key is not evidence about the beat; `autodecide.js` `keyDecision` already follows that rule). So there is no "correction" in this check, unlike loudness and the low end. To act on a doubt: set the key by hand (the key card's "Use ..." buttons) and run again.
+- **It cannot catch a wrong key by itself after tuning.** The tuner moves the voice onto the key it was given, so the finished voice reads about 99% "in key" even if that key is wrong (tested: tuned to D major while the voice was in F minor / G# major: 100% in key). A wrong key shows only through the second lens, the voice as sung, and only when the singer is fairly steady. A loose singer, or a voice that is in no key, gives no doubt, by design.
+- Studio's own multi-lane mix, and a voice-only Pipeline run with no beat key, are not covered: it says "skipped" when no key is known.
+
+### Measured
+- `tests/keylisten.test.js` (**33 checks**): the words from crafted numbers (in key, off key, tuned or not, doubt, no doubt when the tuner moved the voice or the voice is in no key, never "a good reading" for a voice that mostly did not fit, not judged for rap, speech, silence, no key, no voice); the real tracker on synthetic voices: tuned to G# major 99% in key and 0.9 cents from the notes, the same reading for F minor and G# major (same seven notes), an untuned wandering voice 80% (below the 92% line), the right voice against a wrong key (D major) naming F minor / G# major, silence without a crash; the hook passes the key, the tuning offset and the allowed notes to the tuner.
+- `tests/e2e/keylisten.js` (7 checks, run twice in Chromium on a full Autopilot song with the real worker, `WRONG=1` for a key set by hand to D major): the line lands in the mix report after the listen pass, `mixReport.keyListen` has the verdict and numbers, the Tune step's as-recorded fit reached the check, no page errors. Normal run: in key at 98.9%, 33 of 33 notes. The voices are **synthetic**, so this checks the wiring and the logic; it says nothing about how real singers read.
+- Cost: the tracker takes about 0.5 s per 17 s of voice (so a 3-minute vocal is about 5 s, in the background worker).
+
+### Not done / still open
+- Thresholds (92% in key, 12 points and 75% for doubt, 0.45 notes a second) were set on synthetic voices and on reading the tuner's numbers; they have not been tuned on real singing.
+- A real check on real vocals: send me a few and I will run them against their beats.
+
+## v2.34.0 (when the beat's key is not certain, Autopilot says what it thinks and asks you; the singing never decides the key)
+
+**Why.** A beat's key reading comes with a confidence. On 84 generated beats every reading at 30% sure or more had the right seven notes (72 of 72); of the 12 under 30%, 5 were wrong. Tuning to the wrong seven notes can bend a sung note onto a wrong one, so a guess should not be passed to the tuner as if it were a fact. (A v2.33.1 build let the singer pick between the beat's own readings. It was withdrawn the same day, before this version: the key is the beat's, and how someone sings must never decide it. It is not in this build.)
+
+**What it does now (Autopilot, between the Analyze and Clean-up steps: `AutoDecide.keyAsk`, `confirmKey` in `js/autopilot.js`).** It asks when the seven notes are in doubt, and only then:
+1. the reading is **under 30% sure**, or
+2. the beat plays two notes that belong to **different keys** (an "also fits" entry the engine marks as a different set of notes), or
+3. **no key was found**.
+It does **not** ask when the only doubt is a major key against its relative minor (the same seven notes: tuning is the same for both); the chip still shows both names. A key from the Beat Lab, or one you set yourself, is never asked about.
+The card ("Is this the beat's key?") shows what Voxloop thinks and how sure (*"My best guess for the beat's key is D major, but I am only 12% sure."*, or which two notes of different keys the beat plays), then: **Yes, it is D major**; the beat's other options (a relative key is marked "the same notes as D major"); a **key picker** (note and major/minor); and **I am not sure either, keep going** (the beat's own reading is used for tuning and the report says it was a guess). It waits for the answer. Your answer is recorded as "set by you" (exact, never second-guessed afterwards), and the Tune step says "Set by you when Autopilot asked". With no key found, the card is "What key is the beat in?" and has no guess button.
+**The singer is no longer used in the key step at all.** The old Autopilot "second opinion" (the singer's melody voting between a key and its relative minor, `refineKey` / `AutoDecide.keyDecision`) is removed from Autopilot; `keyDecision` stays only as a tested function nothing in the Pipeline calls. A beat that reads as "G# major or F minor" now shows both names (v2.32.1) instead of letting the singing pick one. Not touched: Studio's own Autopilot (`fxbrain.js`) and the melody roll still read a key from the singing when the beat has none.
+If the Autopilot window is not open nothing can be asked: the beat's own reading is used, the tuner stays gentle with the notes in doubt, and the report says so.
+
+### Measured
+- `tests/keyask.test.js` (**23 checks**): 29% asks and 30% does not; a relative-minor-only doubt does not ask; two keys' notes ask and name the notes; Beat Lab / "set by you" never asked; no key asks; options are capped at 3, never the guess itself, relative flagged; what the singer sang changes nothing; guards that `autopilot.js` does not call `keyFromMelody`, `keyDecision`, `keySetDecision` or `refineKey`.
+- `tests/e2e/keyask.js` (**24 checks** in Chromium, real app, **synthetic** audio, the beat's reading forced to "12% sure" by a test shim): with the window closed nothing stalls; sure beats are not asked; the card text; every answer (guess, other option, relative key, the picker, keep going, two-key notes, no key at all) sets what it should and the report says what you said; a full Autopilot run **stops at the question, waits on the Analyze step, and carries on after the answer**; no page errors. `tests/e2e/keylisten.js` (a full run on a beat read confidently) still passes and is not stopped by a question.
+- Whole unit suite: all 38 unit-test files pass.
+
+### What it does not do, plainly
+- **It cannot tell when a confident reading is wrong.** A beat that is 30% sure or more is not asked about. None of the 84 generated beats were confidently wrong, but those were generated, not real songs; only 2 real beats (Greatness, Lavida Loca) have been through the key engine.
+- **How often it asks is not known on real music.** On the generated set about 1 beat in 7 was under 30% sure, plus the two-key beats; a real library may differ.
+- The 30% line was set on generated beats, not real ones. Send beats with a known key (BandLab or Tunebat) and I will check it.
+- Answering "yes" or picking a key records it as "set by you", which also means the Tune step measures the beat's tuning the way it does for a hand-set key.
+- The key check after the master (v2.33.0) is unchanged: it still only reports.
+
+## v2.35.0 (Afrobeats, round 3: the 808 sits where real 808s sit, with its harmonics; the keys and the top end come down a little)
+
+**Why.** After round 2 the biggest known gaps to the four real tracks were in the low end and the middle: our 808 played at 49-87 Hz (the real ones sit at 33-62 Hz; three of the four real tracks have their lowest strong note under 45 Hz), 100-250 Hz was 3-5 dB short, 80 Hz and 70-110 Hz were thin once the bass moved, and 600 Hz-6 kHz was 2-4 dB hot.
+
+**What changed (Afrobeats only: the genre's `fx` table in `js/genrefeel.js`; every other genre has none of these fields and is proven unchanged, see Tests).**
+- **The 808 folds down at B1 (`bassTop: 35`, `js/engine.js`).** The 808 used to move any note above F2 down an octave, so its roots lay between G1 and F2 (49-87 Hz). With Afrobeats the limit is B1, so all twelve roots land between C1 and B1 (33-62 Hz, one note each, nothing collapses). Other genres still fold at F2.
+- **More of its harmonics (`bassDrive: 0.25`).** Added to the 808 sound's own drive: the third harmonic of a 33-62 Hz note lands at 100-185 Hz, which is what carries the bass on a phone and where the real tracks keep about a fifth of their energy.
+- **A quieter second 808 an octave up (`bassUp: 0.5`).** Each note plays twice, the second one an octave above at half level: the second harmonic that a note this low does not have on its own (the real tracks have 19-28% of the energy at 70-110 Hz). It is the same recording re-pitched, so it dies away twice as fast.
+- **A dip in the music bed (`bedMid: -3`).** A wide filter (900 Hz, Q 0.6) on the harmony bus (keys, guitars, pad, plucks, lead, bell): the real tracks have 600 Hz-1.6 kHz 2-3 dB lower.
+- **A presence shelf and a little air (`presence: -2.2`, air +1.5).** A high shelf at 1.8 kHz on the whole mix takes 2.2 dB off the snare, clap, hats and shaker; the air shelf (9 kHz) gets +1.5 so the very top is not dulled with it.
+- **The kick's own low shelf is back to the plain range** (`lo: [0, 3]` was `[1.5, 4.5]`, `js/kitdesign.js`): it was there in round 2 to fill the sub that the 808 now provides.
+- Tried and not kept: raising the kick pitch again (+0.12) did almost nothing at 80 Hz, so the kick pitch is as in round 2.
+
+### Measured
+Six saved beats (two each of Smooth, Afropop and Afroswing, drawn once and stored, so the old and the new sound render **exactly the same beats**), against the four real tracks, third-octave bands, dB (mean of the six minus the mean of the four):
+
+| | v2.34.0 sound | v2.35.0 sound | Real tracks |
+|---|---|---|---|
+| Average gap to the real spectrum, all bands | 2.34 | **1.30** | 0 |
+| 31-40 Hz | -4.1 | +1.6 | 0 |
+| 50-80 Hz | +1.6 | -0.3 | 0 |
+| 100-160 Hz | -2.5 | +0.7 | 0 |
+| 200-400 Hz | -3.6 | -1.9 | 0 |
+| 500 Hz-1 kHz | +2.0 | +1.1 | 0 |
+| 1.25-2.5 kHz | +2.9 | +1.4 | 0 |
+| 3.1-6.3 kHz | +1.6 | -0.3 | 0 |
+| 8-16 kHz | +0.8 | -0.1 | 0 |
+| Bass on-time (share of the time the sub sounds) | 0.60 | 0.53 | 0.52 |
+| Crest factor (mean of the beats), dB | 14.1 | 13.5 | 12.6 |
+
+Every one of the six beats got closer (per-beat gap 2.6-3.1 before, 1.3-2.5 after). The four real tracks differ from each other by 2.3 dB per band on average, so the remaining gap is inside their own spread.
+
+### Tests
+- `tests/afrosound.test.js` (**77 checks**, Node): the new fields are on every Afrobeats style, within sane ranges, and on **no** other genre.
+- `tests/e2e/bassreg.js` (**14 checks** in Chromium, real app): with the Afrobeats settings all twelve roots play between 33 and 62 Hz and are twelve different notes; with another genre the 808 plays exactly where it did (65-87 Hz and 46-62 Hz); a note plays twice (an octave apart) with Afrobeats and once with another genre; the presence shelf and the drive reach the audio nodes and are cleared again for another genre; two engines side by side keep their own 808 settings (a first version shared them and a trap or Afro house render after an Afrobeats one came out 5-6 dB lower in the bass); a full Afrobeats render is not silent or clipped; no page errors.
+- Whole unit suite: all 38 unit-test files pass.
+- Other browser checks (Chromium): `kit`, `fillgenre`, `producer`, `studio`, `entrances` pass; `fillpipe` and `genrefit` needed their own fixes, both **older than this round**: `fillpipe` (the drums-only Afrobeats upload has no key) hung at the new "Is this the beat's key?" card of v2.34.0 because the test did not answer it (it now clicks "I do not know, keep going"); `genrefit` still expected Smooth, Afropop and Afro R&B to keep a played bass although round 2 (v2.31.0) moved them to the soft 808s on purpose, and failed the same way on the v2.34.0 build (2%, 0%, 23% played bass); it now checks for the soft 808 (98%, 100%, 83%) and keeps the played-bass check for Highlife.
+- `tests/mixdrift.js` (levels of each track against the kick, every genre): Afrobeats bass moved -0.7 dB and -3.0 dB in two runs (the limit is 4); no other genre moved except Amapiano and Afro house bass, which fail in some runs as they did before this round (the numbers jump from run to run because the beats are random). A first version of this round kept the 808 settings in the module and made **Trap** bass 5.4 dB quieter after an Afrobeats render; this test caught it, and the settings now belong to each engine's bass instrument.
+
+### Files
+Changed `js/engine.js`, `js/genrefeel.js`, `js/kitdesign.js`, `tests/afrosound.test.js`, `README.md`, `sw.js`; new `tests/e2e/bassreg.js`. Globals: none added. Generated files: none (`sw.js` is rebuilt with `python3 tools/build-sw.py`). Nothing stored changes: every Afrobeats beat you play or download from now on gets the new sound; saved beats keep their notes and drums, they just sound with the new bass and mix.
+
+### Honest limits
+- **I cannot hear.** This is measured, not listened to. Your ears decide; the before and after of the same beats are in the delivery for that.
+- **Two of the four real tracks are finished songs with a singer on them, and one is mono.** The singer's body sits at 200-400 Hz and 1-4 kHz, so the 200-400 Hz gap (-1.9 dB) is partly the singer that our beats do not have, and I did not chase it. The side-to-middle (width) figures are not reliable because of the mono file; width is not changed.
+- **The beat maker does not give the same beat twice from the same seed**, so this round only compares the old and the new sound on stored beats, not on freshly generated ones. Six beats are a small sample; a single beat can differ from the table.
+- **Only the three default styles were measured**; the settings are the genre's, so the other five Afrobeats styles get them too without having been measured.
+- **Low notes on small speakers.** The 808 now sits at 33-62 Hz, which a phone speaker cannot play; the harmonics (the drive and the octave layer) are what it hears. If the bass sounds thin on your phone, `bassUp` and `bassDrive` are the two numbers to raise.
+- **Fills** made by the Fill step play their 808 with the older, wider range (the offline fill renderer is separate); not changed.
+- **Not changed this round:** the snare backbeat, loudness movement, width, plucks/bell/open-hat presence, the difference between Afropop and Afroswing (about 1.9 dB), other genres.

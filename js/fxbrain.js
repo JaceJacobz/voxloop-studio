@@ -142,7 +142,17 @@
 
     // ---------------------------------------------------------------- the beat: tempo, key, sections AND vibe
     const beatCache = new WeakMap();
-    async function analyzeBeat(buf) {
+    // v2.31.2: the Style picked in the Mix step ("Auto-detect from my beat" is the default) decides the genre for the Studio's Autopilot too.
+    const CHOICE_GENRE = { afrobeats: "afrobeats", amapiano: "amapiano", trap: "trap", rap: "rap", rnb: "rnb", universal: "universal", clean: "universal" };
+    function userStyle() {
+        try { const e = root.document && root.document.getElementById("mix-style"); const v = e && e.value; return v && v !== "auto" && CHOICE_GENRE[v] ? { id: v, label: e.selectedOptions && e.selectedOptions[0] ? e.selectedOptions[0].textContent : v } : null; } catch (err) { return null; }
+    }
+    function withChoice(info) {
+        const u = userStyle(); if (!u || !info) return info;
+        return Object.assign({}, info, { genreId: CHOICE_GENRE[u.id], genre: { id: u.id, label: u.label, confidence: 1, decided: true, sub: null, reasons: ["you chose this Style"], genreId: CHOICE_GENRE[u.id], chosen: true }, detectedGenre: info.genre || null });
+    }
+    async function analyzeBeat(buf) { const info = await analyzeBeatRaw(buf); return withChoice(info); }
+    async function analyzeBeatRaw(buf) {
         if (!buf) return null;
         if (beatCache.has(buf)) return beatCache.get(buf);
         const info = { bpm: null, key: null, sections: [], busy: 0.5, loudDb: -20, source: {}, genreId: "universal", genre: null, bands: null };
@@ -432,21 +442,22 @@
             }
             if (stT && stT.voicedFrames > 60) {
                 const w25 = stT.within25Pct;
-                // Skip only a take that is already essentially exact (nearly every note within 10 cents). "Within a quarter-tone" is far too loose:
-                // it lets notes sit 20 cents off the key and still sound out of tune.
+                // v2.31.2: the tuner's job is to put every sung note ON the beat's key note, every time. It no longer skips a take because it is
+                // "already close": a note 8 cents off is still 8 cents off, and a note already on it is simply left where it is.
                 const w10 = stT.within10Pct != null ? stT.within10Pct : 0;
-                if (w10 >= 90 && w25 >= 97) say(true, (np && np.drawn ? "After the notes were placed, pitch" : "Pitch") + " is already exact (" + Math.round(w10) + "% within 10 cents of the key), so no tuning needed.");
-                else {
+                {
                     const raw = clamp((92 - w25) / 50, 0, 1);
                     let speed = g.tune * sm.tune * (prof.delivery === "mixed" ? 1.35 : 1) * (1 - 0.35 * raw);
                     if (prof.sustained != null && prof.sustained > 0.8) speed *= 1.1;
                     speed = Math.round(clamp(speed, 3, 120));
-                    if (!(np && np.drawn)) say(false, Math.round(100 - w25) >= 1 ? "About " + Math.round(100 - w25) + "% of the singing drifts more than a quarter-tone from " + keyName + (V.keyNote || "") + "." : "The notes are close to " + keyName + (V.keyNote || "") + ", but only " + Math.round(w10) + "% are within 10 cents, so they still sound a little loose.");
-                    else say(false, "After the notes were placed, about " + Math.round(100 - w25) + "% of the singing still drifts a little inside the notes: that is the tuner's job.");
+                    const slowGenre = speed;
+                    speed = Math.min(speed, 30);                         // landing exactly needs the move onto the note to be quick (measured: 25-30 ms lands 98% within 5 cents, 55 ms only 94%)
+                    if (!(np && np.drawn)) say(false, w10 >= 99 ? "The notes are already very close to " + keyName + (V.keyNote || "") + ". " : Math.round(100 - w25) >= 1 ? "About " + Math.round(100 - w25) + "% of the singing drifts more than a quarter-tone from " + keyName + (V.keyNote || "") + ", and only " + Math.round(w10) + "% is within 10 cents." : "The notes are close to " + keyName + (V.keyNote || "") + ", but only " + Math.round(w10) + "% are within 10 cents, so they are not yet exact.");
+                    else say(false, "After the notes were placed, " + Math.round(w10) + "% of the singing is within 10 cents of the key; the rest drifts inside the notes: that is the tuner's job.");
                     chain.push(mkItem("tune", {
-                        key: key ? NOTE[key.rootPc] : "auto", scale: key ? key.scale : "major", speed,
-                        humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: prof.delivery === "mixed" ? 85 : 100, lines: "key only"
-                    }, (np && np.drawn ? "Polishes what is left after the notes were drawn: " : "Pulls the off-notes into " + keyName + " at ") + (np && np.drawn ? "pulls the small drifts into " + keyName + " at " : "") + speed + " ms. " + (speed < 15 ? "That's fast, for the modern tuned sound that suits " + (B.genre ? B.genre.label : "this beat") + "." : speed > 45 ? "That's slow so it still sounds natural." : "A middle setting that keeps it natural but clean.")));
+                        key: key ? NOTE[key.rootPc] : "auto", scale: key ? key.scale : "major", speed, landing: "exact",
+                        humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: 100, lines: "key only"
+                    }, (np && np.drawn ? "Polishes what is left after the notes were drawn: " : "") + "Lands every sung note exactly on its note in " + keyName + " (the middle of the note, not just near it; the wobble inside a held note is calmed, not removed). Move onto the note: " + speed + " ms" + (slowGenre > speed ? " (this beat's style alone would use " + slowGenre + " ms, but landing exactly needs a quick move)" : "") + ". Rapped or spoken lines are left as performed."));
                 }
             } else say(true, "I couldn't track enough clear notes to judge the pitch, so I left tuning off.");
         }

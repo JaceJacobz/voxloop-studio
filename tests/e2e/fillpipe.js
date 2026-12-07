@@ -32,7 +32,7 @@ let bad = 0; const ok = (n, c, x) => { if (!c) bad++; console.log((c ? 'PASS ' :
     for (let i = 0; i < 1500; i++) {
       st = await p.evaluate(() => ({ s: VLAutopilot.state.state, c: VLAutopilot.state.current, e: VLAutopilot.state.error }));
       const line = st.s + ' / ' + st.c; if (line !== last) { console.log(((Date.now() - t0) / 1000).toFixed(0).padStart(4) + 's ' + line); last = line; }
-      await p.evaluate(() => { const d = document.getElementById('ap-deck'); if (!d || d.hidden) return; const b = d.querySelector('.apd-card.is-in [data-id="ok"], .apd-card.is-in [data-id="go"], .apd-card.is-in [data-id="auto"], .apd-card.is-in [data-id="continue"], .apd-card.is-in .apd-primary'); if (b) b.click(); });
+      await p.evaluate(() => { const d = document.getElementById('ap-deck'); if (!d || d.hidden) return; const b = d.querySelector('.apd-card.is-in [data-id="ok"], .apd-card.is-in [data-id="go"], .apd-card.is-in [data-id="auto"], .apd-card.is-in [data-id="continue"], .apd-card.is-in [data-id="keep"], .apd-card.is-in .apd-primary'); if (b) b.click(); });
       if (st.s === 'done' || st.s === 'error' || st.s === 'cancelled') break; await p.waitForTimeout(400);
     }
     const R = await p.evaluate(() => ({ lines: ((VLState.mixReport && VLState.mixReport.lines) || []).slice(), fill: VLState.instrumentFill || null, added: VLState.instrumentFillAdded || [], box: (document.getElementById('fill-instruments') || {}).checked, gate: VLState.autopilotFillGate }));

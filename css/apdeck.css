@@ -76,3 +76,9 @@ html.ap-deck-open, html.ap-deck-open body { overflow: hidden; }
 .apd-progress .apd-lines { text-align: left; }
 .apd-progress .apd-actions.apd-quiet { margin-top: 18px; align-items: center; }
 .apd-hint { margin: -6px 0 0; text-align: center; font-size: 12px; opacity: .6; }
+
+/* v2.34.0: "Is this the beat's key?" card */
+.apd-keypick { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+.apd-keypick label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; opacity: .85; }
+.apd-keypick select { min-height: 44px; min-width: 96px; font-size: 15px; padding: 6px 10px; border-radius: 10px; }
+.apd-hint-left { text-align: left; margin: 0; }

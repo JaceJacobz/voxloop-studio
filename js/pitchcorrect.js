@@ -305,6 +305,26 @@ function createTuneEngine() {
                 found = m;
             }
 
+            // v2.31.2: the FIRST dip is not always the true period. A voice with a strong 2nd or 3rd harmonic (a bright vowel, a high singer)
+            // repeats every half or third of its real period, so the dip at T/2 or T/3 can be below the threshold and get picked: the tracker
+            // then reads an octave or a 19-semitone harmonic too high, and everything that follows (the note, its key, its correction) is wrong.
+            // So a dip that is not crisp (0.025 or more; the true period of a clean voice is well under that) is checked: if twice or three times
+            // its lag repeats far better (a dip at most half as deep), that is the period. Two things must agree, so a good note is never
+            // pushed an octave down: (1) the lag one and a half times the found one is clearly out of step (>1.5), which is what a wave
+            // dominated by a harmonic does at three quarters of its real period, and a real period never does; (2) the multiple is the deeper dip.
+            // It is for a RECORDED voice. A signal that was itself pitch-shifted repeats every second grain almost exactly, and there the
+            // first dip is the right one, so callers that re-track processed audio to place pitch marks pass { guard: false }.
+            if (o.guard !== false && found > 0 && cm[found] >= 0.025) {
+                const c15i = Math.round(found * 1.5), c15 = c15i < maxTau ? cm[c15i] : NaN;
+                for (const mult of [1.5, 2, 3]) {
+                    const c0 = Math.round(found * mult); if (c0 + 2 >= maxTau) break;
+                    let mi = c0 - 2; for (let q = c0 - 2; q <= c0 + 2; q++) if (cm[q] < cm[mi]) mi = q;
+                    if (o.guardDiag) o.guardDiag({ k, found, mult, mi, cf: cm[found], cmu: cm[mi], c15, E: energy[k] / maxE });
+                    if (!(cm[mi] < 0.5 * cm[found] && cm[mi] < 0.2)) continue;
+                    if (mult === 1.5 ? cm[found] >= 0.05 : c15 > 1.5) { found = mi; break; }
+                }
+            }
+
             if (cm[found] > voicedThreshold) continue;
 
             let tauF = found;
@@ -370,6 +390,27 @@ function createTuneEngine() {
             if (near.length < 5) continue;
             const d = midiIn[k] - median(near);
             if (Math.abs(Math.abs(d) - 12) < 1.5) m[k] = midiIn[k] - Math.sign(d) * 12;
+        }
+
+        // 1b. (v2.31.2) A frame that sits far from a steady run of frames on its own side (more than 4 semitones, while those frames agree
+        //     within about a semitone) is a harmonic misread at the edge of a note or a blip inside it (a 3rd-harmonic read is 19 semitones up).
+        //     A real leap to a new note brings several frames with it, so its neighbours do not agree and it is kept.
+        {
+            const drop = [];
+            for (let k = 0; k < n; k++) {
+                if (isNaN(m[k])) continue;
+                const nb = [];
+                for (let i = k - 1; i >= Math.max(0, k - 5) && !isNaN(m[i]); i--) nb.push(m[i]);
+                const left = nb.length; let right = 0;
+                for (let i = k + 1; i <= Math.min(n - 1, k + 5) && !isNaN(m[i]); i++) { nb.push(m[i]); right++; }
+                if (nb.length < 4) continue;
+                const side = (a, b) => { const v = nb.slice(a, b); return v.length >= 3 ? v : null; };
+                const L = side(0, left), R = side(left, left + right);
+                let ref = null;
+                for (const v of [L, R]) { if (!v) continue; const lo = Math.min(...v), hi = Math.max(...v); if (hi - lo < 1.2 && Math.abs(m[k] - median(v)) > 4) { ref = v; } else if (L && R) { ref = null; break; } }
+                if (ref) drop.push(k);
+            }
+            for (const k of drop) m[k] = NaN;
         }
 
         // 2. Fill gaps of up to 3 frames when both sides agree
@@ -556,6 +597,27 @@ function createTuneEngine() {
             bestPct,
             // relative major/minor pairs share notes, so several keys can tie
             best: all.filter(k => k.pct >= bestPct - 0.001)
+        };
+    }
+
+    // v2.33.0: LISTEN to a finished voice against a key (the key check after the master, keylisten.js). Same pitch tracker and the same notes as the
+    // tuner, so what it hears is what the tuner would have seen. Returns plain numbers: how much of the singing is on the key's notes, how far the
+    // held notes sit from the middle of a note, which pitch classes are out of key, and how the voice fits every key (keyFit).
+    function keyListen(channels, sr, options) {
+        const o = Object.assign({ rootPc: 0, scale: "major", refCents: 0 }, options || {});
+        const track = trackClean(mixDown(channels), sr);
+        const m = measure(track, o), fit = keyFit(track, o);
+        const hopSec = track.hop / sr, ref = (o.refCents || 0) / 100, mask = scaleMask(o.rootPc, o.scale, o.alsoAllow);
+        const share = new Array(12).fill(0); let voiced = 0;
+        for (let k = 0; k < track.midi.length; k++) { if (isNaN(track.midi[k])) continue; share[(((Math.round(track.midi[k] - ref)) % 12) + 12) % 12]++; voiced++; }
+        for (let i = 0; i < 12; i++) share[i] = voiced ? share[i] / voiced : 0;
+        const out = [];
+        for (let i = 0; i < 12; i++) if (!mask[i] && share[i] > 0) out.push({ pc: i, share: share[i] });
+        out.sort((a, b) => b.share - a.share);
+        return {
+            voicedSec: voiced * hopSec, voicedFrames: voiced, notes: m.notes, notesInKey: m.notesInKey,
+            inKeyPct: m.inKeyPct, within25Pct: m.within25Pct, medianCents: m.medianCents, noteMedianCents: m.noteMedianCents,
+            outOfKey: out.slice(0, 4), share, fit
         };
     }
 
@@ -751,13 +813,57 @@ function createTuneEngine() {
         return { has: peak >= 10 && rate >= 3.5 && rate <= 8, peak, rate, stable: std < 25 };
     }
 
+
+    // ---- Exact landing (v2.31.2): the note's real centre.
+    // segmentNotes() gives each note a rough centre (the median of its middle frames). That is good to about 1 cent on a steady note but
+    // can be 10 cents out on a note with vibrato (the median of part of a wobble is not its middle), and a note that scoops up into place
+    // drags its centre down. The tuner moves a note by (target - centre), so any error in the centre is an error in the result.
+    // This finds the centre the way a person would read it: skip the scoop in and the drop out, keep the frames around the level the
+    // note settles on, and when there is a vibrato fit it (centre + a wobble at 4.5 to 7.5 Hz) and take the centre of the fit,
+    // which is the true middle whatever part of the wobble the note happens to cover.
+    function refineCentres(midi, notes, hopSec) {
+        for (let q = 0; q < notes.length; q++) {
+            const nt = notes[q], L = nt.end - nt.start;
+            nt.center0 = nt.center;
+            if (L < 4) continue;
+            const a = nt.start + Math.min(Math.round(0.10 / hopSec), Math.floor(L * 0.3)), b = nt.end - Math.floor(L * 0.12);
+            const t = [], y = [];
+            for (let i = a; i < b; i++) if (!isNaN(midi[i])) { t.push(i * hopSec); y.push(midi[i] * 100); }
+            if (y.length < 3) continue;
+            const later = y.slice(y.length >> 1).sort((u, v) => u - v), lvl = later[later.length >> 1];    // where the note settles
+            const kt = [], ky = [];
+            for (let i = 0; i < y.length; i++) if (Math.abs(y[i] - lvl) <= 45) { kt.push(t[i]); ky.push(y[i]); }
+            if (ky.length < 3) continue;
+            let mean = 0; { const s = ky.slice().sort((u, v) => u - v), cut = Math.floor(s.length * 0.1); let c = 0; for (let i = cut; i < s.length - cut; i++) { mean += s[i]; c++; } mean = c ? mean / c : s[s.length >> 1]; }
+            let centre = mean;
+            if (ky.length * hopSec >= 0.28 && ky.length >= 12) {                       // a vibrato needs more than one wobble to be told from drift
+                const t0 = kt[0]; let var0 = 0; for (let i = 0; i < ky.length; i++) var0 += (ky[i] - mean) * (ky[i] - mean);
+                let best = null;
+                for (let f = 4.5; f <= 7.5001; f += 0.25) {
+                    let Sc = 0, Ss = 0, Scc = 0, Sss = 0, Scs = 0, Sy = 0, Syc = 0, Sys = 0; const n = ky.length;
+                    for (let i = 0; i < n; i++) { const w = 2 * Math.PI * f * (kt[i] - t0), c = Math.cos(w), sn = Math.sin(w); Sc += c; Ss += sn; Scc += c * c; Sss += sn * sn; Scs += c * sn; Sy += ky[i]; Syc += ky[i] * c; Sys += ky[i] * sn; }
+                    // solve [n Sc Ss; Sc Scc Scs; Ss Scs Sss] [c0 a b]' = [Sy Syc Sys]'
+                    const A = [[n, Sc, Ss], [Sc, Scc, Scs], [Ss, Scs, Sss]], B = [Sy, Syc, Sys];
+                    const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+                    const D = det(A); if (Math.abs(D) < 1e-9) continue;
+                    const col = (k) => A.map((r, i) => r.map((v, j) => (j === k ? B[i] : v)));
+                    const c0 = det(col(0)) / D, ca = det(col(1)) / D, cb = det(col(2)) / D;
+                    let res = 0; for (let i = 0; i < n; i++) { const w = 2 * Math.PI * f * (kt[i] - t0), e = ky[i] - (c0 + ca * Math.cos(w) + cb * Math.sin(w)); res += e * e; }
+                    if (!best || res < best.res) best = { res, c0, amp: Math.hypot(ca, cb) };
+                }
+                if (best && var0 > 1e-6 && best.amp >= 6 && best.amp <= 60 && 1 - best.res / var0 >= 0.4) centre = best.c0;
+            }
+            nt.center = centre / 100;
+        }
+    }
+
     function naturalize(track, notes, info, raw, o, hopSec) {
 
         const midi = track.midi;
         const k = Math.min(1, Math.max(0, o.strength != null ? o.strength : 1));      // the strength slider scales every one of these
         const att = (o.attackTighten != null ? o.attackTighten : 0.45) * k;
         const endHold = (o.endHold != null ? o.endHold : 0.3) * k;
-        const vibAmt = (o.vibratoAmount != null ? o.vibratoAmount : 0.3) * k;       // ADDS vibrato to held straight notes; a fake wobble reads as "processed", so the default is small
+        const vibAmt = o.exact ? 0 : (o.vibratoAmount != null ? o.vibratoAmount : 0.3) * k;       // ADDS vibrato to held straight notes; a fake wobble reads as "processed", so the default is small
         const out = { vibratoAdded: 0, onsetsTightened: 0, endsHeld: 0, vibratoKept: 0 };
         const linkFrames = Math.ceil(0.06 / hopSec);
 
@@ -822,13 +928,15 @@ function createTuneEngine() {
         // spends that strength on notes that are clearly off — near-center
         // notes stay put so the result stays human even at 100% strength.
         const strength = Math.max(0, Math.min(1, o.strength === undefined ? 1 : o.strength));
-        const selective = o.selective !== false;
+        const exact = !!o.exact;                                      // v2.31.2: every note lands ON its key note (no leave-alone zone, no dead zone, the real centre)
+        const selective = exact ? false : o.selective !== false;
         const selectThresh = o.selectiveCents != null ? o.selectiveCents : 22;   // leave alone if closer than this
         const selectSoft = o.selectiveSoftCents != null ? o.selectiveSoftCents : 48; // full pull above this
         // When selective is off and strength is 100%, legacy "snap everything" path.
         const full = !selective && strength >= 1;
 
         const hopSec = track.hop / track.sampleRate;
+        if (exact) refineCentres(track.midi, notes, hopSec);
         const smart = (o.smart !== false && !o.chromatic) ? smartTargets(notes, hopSec, o) : null;
 
         // Held vowels ("ohhh"): treat anything ~220 ms+ as long so short
@@ -1013,7 +1121,11 @@ function createTuneEngine() {
             for (let k = nt.start; k < nt.end; k++) {
                 if (isNaN(track.midi[k])) continue;
 
-                if (isLong && notePull > 0.02) {
+                if (exact && notePull > 0.02) {
+                    // the whole note goes to its key note: centre error corrected in full, and the wobble inside the note reduced by `flatten`
+                    // (1 = dead flat, 0.85 = a 26-cent vibrato becomes about 4 cents). No blend with the frame error, no attenuation on big pulls.
+                    raw[k] = offset - Math.max(0, Math.min(1, flatten)) * (track.midi[k] - nt.center) * 100;
+                } else if (isLong && notePull > 0.02) {
                     // Heavier centre blend (0.28 frame / 0.72 centre) so tracker
                     // jitter on held vowels does not become audible warble.
                     let frameResid = (target - (track.midi[k] + move)) * 100;
@@ -1335,7 +1447,7 @@ function createTuneEngine() {
             const half = Float32Array.from(shift, v => v / 2);
             const first = applyShift(channels, mono, sr, track, half, Object.assign({}, o, { _half: 1 }));
             const mono1 = mixDown(first);
-            return applyShift(first, mono1, sr, trackClean(mono1, sr), half, Object.assign({}, o, { _half: 2 }));
+            return applyShift(first, mono1, sr, trackClean(mono1, sr, { guard: false }), half, Object.assign({}, o, { _half: 2 }));
         }
 
         const plan = buildPlan(mono, sr, track, shift, o);
@@ -1608,7 +1720,7 @@ function createTuneEngine() {
             const d = makeDetune(track, segmentNotes(track.midi), o);
             work = applyShift(channels, mono, sr, track, d.shift);
             mono = mixDown(work);
-            track = trackClean(mono, sr);
+            track = trackClean(mono, sr, { guard: false });
             result.stats.detuned = measure(track, o);
             result.contours.detuned = Float32Array.from(track.midi);
             result.audio.detuned = work;
@@ -1951,7 +2063,7 @@ function createTuneEngine() {
         octaveProfile, octaveRaise, beatRegister,
         NOTE_NAMES, SCALES, harmonize,
         estimateTuning, trackPitch, trackClean, cleanTrack, segmentNotes,
-        measure, planCorrection, smartTargets, bestTransposition, makeDetune, applyShift, applyWarp, buildPlan, process,
+        measure, keyFit, keyListen, planCorrection, smartTargets, bestTransposition, makeDetune, applyShift, applyWarp, buildPlan, process,
         mixDown, scaleMask, nearestNote
     };
 }
@@ -1972,7 +2084,7 @@ function tuneVocal(channelData, sampleRate, options, onProgress) {
         function runHere() {
             try {
                 const eng = createTuneEngine();
-                resolve(options && options.task === "harmony" ? eng.harmonize(channels, sampleRate, options, onProgress) : eng.process(channels, sampleRate, options, onProgress));
+                resolve(options && options.task === "harmony" ? eng.harmonize(channels, sampleRate, options, onProgress) : options && options.task === "keylisten" ? eng.keyListen(channels, sampleRate, options) : eng.process(channels, sampleRate, options, onProgress));
             } catch (err) {
                 reject(err);
             }
@@ -1986,7 +2098,7 @@ function tuneVocal(channelData, sampleRate, options, onProgress) {
                 "const engine = (" + createTuneEngine.toString() + ")();\n" +
                 "self.onmessage = function (e) {\n" +
                 "  try {\n" +
-                "    const task = e.data.options && e.data.options.task === 'harmony' ? 'harmonize' : 'process';\n" +
+                "    const task = e.data.options && e.data.options.task === 'harmony' ? 'harmonize' : e.data.options && e.data.options.task === 'keylisten' ? 'keyListen' : 'process';\n" +
                 "    const r = engine[task](e.data.channels, e.data.sampleRate, e.data.options,\n" +
                 "      function (f, label) { self.postMessage({ progress: f, label: label }); });\n" +
                 "    const t = [];\n" +
@@ -2036,6 +2148,7 @@ if (typeof window !== "undefined") {
     window.VLTune = {
         tuneVocal,
         harmonizeVocal: (channels, sr, options, onProgress) => tuneVocal(channels, sr, Object.assign({}, options, { task: "harmony" }), onProgress),
+        keyListen: (channels, sr, options) => tuneVocal(channels, sr, Object.assign({}, options, { task: "keylisten" })),      // v2.33.0: listen to a finished voice against a key
         estimateBeatTuning,
         noteNames: ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
     };

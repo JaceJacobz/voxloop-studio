@@ -93,7 +93,7 @@ document.addEventListener("DOMContentLoaded", () => {
             rootSelect.value = String(NOTE_NAMES.indexOf(key.key));
             scaleSelect.value = key.scale.toLowerCase();
             keyNote.textContent = key.source === "set by you"
-                ? (key.swappedFrom ? "Set by you on the key card · exact" : "Set by you in Studio · exact")
+                ? (key.askedYou ? "Set by you when Autopilot asked · exact" : key.swappedFrom ? "Set by you on the key card · exact" : "Set by you in Studio · exact")
                 : key.source === "Beat Lab"
                 ? "From the Beat Lab · exact"
                 : `Detected from the beat · ${Math.round(key.confidence * 100)}% confidence`;
@@ -150,7 +150,7 @@ document.addEventListener("DOMContentLoaded", () => {
         applyKeyToSelects(); updateShiftReadout();
         if (!lastResult) return;
         lastResult = null;
-        if (S) S.tunedVocal = null;
+        if (S) { S.tunedVocal = null; S.tuneListen = null; }
         results.classList.add("hidden");
         statusLine.textContent = "The key changed. Run pitch correction again to tune to it.";
     });
@@ -159,7 +159,7 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener("vl-prep-changed", () => {
         if (!lastResult) return;
         lastResult = null;
-        if (S) S.tunedVocal = null;
+        if (S) { S.tunedVocal = null; S.tuneListen = null; }
         results.classList.add("hidden");
         statusLine.textContent = "The vocal changed in the clean-up step. Run pitch correction again.";
     });
@@ -271,6 +271,12 @@ document.addEventListener("DOMContentLoaded", () => {
             natural: naturalBox ? naturalBox.checked : true,      // gentle vibrato, quicker arrival on notes, steadier holds
             adaptive: naturalBox ? naturalBox.checked : true      // rawer takes get a stronger, steadier correction
         };
+        // v2.31.2: Autopilot's run lands every sung note ON its key note (the middle of the note, a quick move onto it, the wobble calmed). A run you
+        // start by hand follows your sliders and boxes exactly as before.
+        if (S && S.autopilotExact) {
+            const quick = Math.min(options.retuneMs, 30);
+            Object.assign(options, { exact: true, selective: false, vibratoAmount: 0, strength: Math.min(1, (S.autopilotTuneCap != null ? S.autopilotTuneCap : 100) / 100), flatten: Math.max(0.85, options.flatten), retuneMs: quick, minRetuneMs: quick, lockMelodic: true, settleShortNotes: true, spokenAuto: true });
+        }
         if (S) { S.tuneOptions = { rootPc: options.rootPc, scale: options.scale, refCents: options.refCents }; S.tuneOptionsUsed = options; }   // (the full set, for the report and for diagnosing a take)   // the harmony layer follows this key
 
         // ---- listen line by line: allowed notes and strength per line (phrasebrain.js), handed to the engine as zones
@@ -299,6 +305,8 @@ document.addEventListener("DOMContentLoaded", () => {
             );
 
             lastResult = result;
+            // v2.33.0: what the Tune step heard in the voice AS RECORDED (how well it fit each key), kept for the key check after the master (keylisten.js)
+            if (S) S.tuneListen = { keyFit: result.keyFit || null, inKeyPct: result.stats && result.stats.original ? result.stats.original.inKeyPct : null, transposed: !!(result.transposeAuto || result.transposeManual) };
             buildBuffers(result, vocal, abOriginal);
             showResults(result);
             if (result.selective) {

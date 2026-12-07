@@ -72,7 +72,14 @@ for (const id of ["smooth", "afropop", "afrofusion", "afrorb", "afroswing", "str
   check("Afrobeats: width on the harmony bus and the percussion", fx.width > 1 && fx.percWidth > 1, "width " + fx.width + ", percWidth " + fx.percWidth);
   check("Afrobeats: the music bed is warmer and darker (low shelf up, high shelf down)", fx.bedLow > 0 && fx.bedHigh < 0, "bedLow " + fx.bedLow + ", bedHigh " + fx.bedHigh);
   check("Afrobeats: a denser master (soft clipper ceiling set)", fx.glue && fx.glue.clip > 0.3 && fx.glue.clip < 1, JSON.stringify(fx.glue));
-  const others = ["amapiano", "afrohouse", "rnb", "trap", "afrolust"].filter((gn) => T[gn] && Object.keys(T[gn].styles).some((id) => { const f = RT(gn, id).fx || {}; return f.width || f.percWidth || f.glue || f.snareVerb || f.bedLow || f.bedHigh; }));
+  // v2.35.0: the 808 sits where real Afrobeats 808s sit (C1-B1, 33-62 Hz), carries more of its harmonics, and the drums are a little less bright
+  check("Afrobeats: the 808 folds down at B1 (MIDI 35), so every root sits at 33-62 Hz", fx.bassTop === 35, "bassTop " + fx.bassTop);
+  check("Afrobeats: the 808 has extra harmonic drive (more than 0, a quarter or less)", fx.bassDrive > 0 && fx.bassDrive <= 0.3, "bassDrive " + fx.bassDrive);
+  check("Afrobeats: a presence shelf takes 1.5-3 dB off 1.8 kHz and up", fx.presence <= -1.5 && fx.presence >= -3, "presence " + fx.presence);
+  check("Afrobeats: a second 808 an octave up at half level or less, and a dip of 2-4 dB in the music bed around 900 Hz", fx.bassUp > 0 && fx.bassUp <= 0.6 && fx.bedMid <= -2 && fx.bedMid >= -4, "bassUp " + fx.bassUp + ", bedMid " + fx.bedMid);
+  const everyStyle = Object.keys(T.afrobeats.styles).filter((id) => { const f = RT("afrobeats", id).fx || {}; return f.bassTop !== 35 || !(f.bassDrive > 0) || !(f.presence < 0) || !(f.bassUp > 0) || !(f.bedMid < 0); });
+  check("all the Afrobeats styles share the same bass register, drive and presence", everyStyle.length === 0, everyStyle.join(", "));
+  const others = ["amapiano", "afrohouse", "rnb", "trap", "afrolust"].filter((gn) => T[gn] && Object.keys(T[gn].styles).some((id) => { const f = RT(gn, id).fx || {}; return f.width || f.percWidth || f.glue || f.snareVerb || f.bedLow || f.bedHigh || f.bassTop || f.bassDrive || f.presence || f.bassUp || f.bedMid; }));
   check("the other genres have no width or density settings", others.length === 0, others.join(", "));
 }
 

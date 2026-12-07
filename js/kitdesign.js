@@ -194,7 +194,8 @@ const KIT_LEAN = {          // per genre: ranges that replace the base ones for 
   // v2.31.0: the snare, clap and rim sit lower in the highs (the real tracks have 1.6-6 kHz about 5 dB under ours), the kick rings a little
   // shorter (the long 808 kicks plus the 808 bass kept the sub going without a break) and gets more drive, which adds harmonics at 100-300 Hz,
   // where ours had a hole, and it is pitched a little lower (the real tracks have sub down at 31-45 Hz; ours stopped at about 45 Hz); the bass gets more drive for the same reason.
-  afrobeats: { kick: { p: [0.80, 0.94], dk: [0.40, 0.85], lo: [1.5, 4.5], dr: [0.20, 0.45] }, snare: { hi: [-2, 0.5] }, clap: { hi: [-2, 0.5] }, rim: { hi: [-2, 0.5] }, hat: { hi: [-3.5, -0.5] }, openhat: { hi: [-3.5, -0.5] }, shaker: { hi: [-3.5, -0.5] }, bell: { hi: [-3, 0] },
+  // v2.35.0: the 808 now sits at 33-62 Hz itself, so the kick's own low shelf goes back to the plain range (it was +1.5 to +4.5 dB to fill the sub).
+  afrobeats: { kick: { p: [0.80, 0.94], dk: [0.40, 0.85], lo: [0, 3], dr: [0.20, 0.45] }, snare: { hi: [-2, 0.5] }, clap: { hi: [-2, 0.5] }, rim: { hi: [-2, 0.5] }, hat: { hi: [-3.5, -0.5] }, openhat: { hi: [-3.5, -0.5] }, shaker: { hi: [-3.5, -0.5] }, bell: { hi: [-3, 0] },
     bass: { d: [0.08, 0.18] } },
   amapiano:  { kick: { ck: [0.15, 0.55], dk: [0.60, 1.20] }, snare: { tl: [0.05, 0.4] }, shaker: { hi: [0, 6], dk: [0.05, 0.16] } },
   afrohouse: { kick: { ck: [0.40, 0.90], dk: [0.40, 0.80] }, hat: { hi: [1, 6] }, openhat: { hi: [1, 5], dk: [0.10, 0.24] } },

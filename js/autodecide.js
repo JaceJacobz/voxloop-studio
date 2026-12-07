@@ -195,7 +195,11 @@
         }
         else if (c.delivery === "sung") why.push("Tuned the sung notes to the beat's key.");
         else if (c.delivery == null || c.delivery === "unknown") { const vc = c.voiceConfidence != null ? clamp(c.voiceConfidence, 0, 1) : 0.4; out.strengthCap = Math.round(55 + 45 * vc); why.push("Could not tell for sure whether this is sung or rapped, so the tuning strength was held to " + out.strengthCap + "%, in proportion to how sure the voice check is."); }
-        if (c.voiceConfidence != null && c.voiceConfidence < 1 && c.delivery === "sung") { const cap = Math.round(55 + 45 * clamp(c.voiceConfidence, 0, 1)); if (cap < out.strengthCap) { out.strengthCap = cap; why.push("Not fully sure this is singing, so the tuning was held to " + cap + "%, in proportion to how sure the voice check is."); } }
+        // v2.31.2 (c.exact: Autopilot lands every sung note exactly): a take judged SUNG is tuned in full. The line-by-line listening still leaves
+        // any rapped line as performed, so holding the whole take back "in case it is rapped" only left sung notes off the key.
+        if (c.exact && c.delivery === "sung") out.exact = true;
+        else if (c.exact && c.delivery === "mixed" && c.lineByLine !== false) out.exact = true;
+        if (!out.exact && c.voiceConfidence != null && c.voiceConfidence < 1 && c.delivery === "sung") { const cap = Math.round(55 + 45 * clamp(c.voiceConfidence, 0, 1)); if (cap < out.strengthCap) { out.strengthCap = cap; why.push("Not fully sure this is singing, so the tuning was held to " + cap + "%, in proportion to how sure the voice check is."); } }
         return out;
     }
     /** Mix choices that were still manual. Style, space, resonance and calm are already "auto" in the Pipeline. */
@@ -362,5 +366,35 @@
         return { change: false, alsoFits: nameOf(g), why };
     }
 
-    return { alignDecision, cleanDecision, tuneDecision, mixDecision, octaveDecision, octaveBrain, keyDecision, onsetCurve };
+    /**
+     * v2.34.0: WHEN TO ASK WHICH KEY. The key of a beat is the beat's own: what the singer sings never decides it (v2.31.1), so when the reading is
+     * not certain Voxloop says what it thinks and ASKS. It asks when the seven notes are in doubt:
+     *   - "unsure": the reading is under 30% sure (on 84 generated beats every reading at 30% or more had the right seven notes, 72 of 72, and
+     *     5 of the 12 under 30% were wrong);
+     *   - "different-notes": the beat plays two notes that belong to different keys (an "also fits" entry marked nearSet);
+     *   - "none": no key was found at all.
+     * It does NOT ask when the only doubt is a major key against its relative minor (the same seven notes: tuning is the same for both). A key from the
+     * Beat Lab or one set by you is never asked about.
+     * c = { beat: { rootPc, scale, confidence, source, alsoFits: [{ key, scale, rootPc, relative, nearSet, differsBy }] } | null }
+     * returns { ask, reason, guess: { key, scale, rootPc, pct } | null, options: [{ key, scale, rootPc, relative }], why: [...] }
+     */
+    const KEYASK = { unsureBelow: 0.3, maxOptions: 3 };
+    function keyAsk(c) {
+        c = c || {}; const b = c.beat, why = [], L = Object.assign({}, KEYASK, c.limits || {});
+        if (b && (b.source === "Beat Lab" || b.source === "set by you")) return { ask: false, reason: null, guess: null, options: [], why };
+        if (!b || b.rootPc == null) return { ask: true, reason: "none", guess: null, options: [], why: ["I could not find the key of this beat."] };
+        const conf = b.confidence == null ? 1 : b.confidence, pct = Math.round(conf * 100), minor = String(b.scale || "").toLowerCase().indexOf("min") === 0;
+        const guess = { key: NOTE[b.rootPc], scale: minor ? "Minor" : "Major", rootPc: b.rootPc, pct };
+        const gName = guess.key + " " + guess.scale.toLowerCase();
+        const fits = (Array.isArray(b.alsoFits) ? b.alsoFits : []).filter((f) => f && f.key && f.scale && !(f.key === guess.key && String(f.scale).toLowerCase() === guess.scale.toLowerCase()));
+        const near = fits.find((f) => f.nearSet && Array.isArray(f.differsBy) && f.differsBy.length >= 2);
+        const unsure = conf < L.unsureBelow;
+        if (!unsure && !near) return { ask: false, reason: null, guess, options: [], why };
+        const options = fits.slice(0, L.maxOptions).map((f) => ({ key: f.key, scale: String(f.scale).toLowerCase().indexOf("min") === 0 ? "Minor" : "Major", rootPc: f.rootPc != null ? f.rootPc : NOTE.indexOf(f.key), relative: !!f.relative }));
+        if (unsure) why.push("My best guess for the beat's key is " + gName + ", but I am only " + pct + "% sure.");
+        else why.push("My best guess for the beat's key is " + gName + ", but the beat plays both " + near.differsBy[0] + " and " + near.differsBy[1] + ", which belong to different keys, so I cannot be sure.");
+        return { ask: true, reason: unsure ? "unsure" : "different-notes", guess, options, why };
+    }
+
+    return { alignDecision, cleanDecision, tuneDecision, mixDecision, octaveDecision, octaveBrain, keyDecision, keyAsk, KEYASK, onsetCurve };
 });

@@ -221,14 +221,14 @@
         // 2. muddy middle, against the beat (a dip around 320 Hz). Planned BEFORE the bass: the dip also lowers the body of the music
         //    that the bass is measured against, so the bass is planned knowing about it.
         let mudCut = 0;
-        if (ref && preMud > L.mudOverBeatDb) {
+        if (ref && preMud > L.mudOverBeatDb && L.maxMudCutDb >= 0.5) {
             mudCut = smallestCut((c) => filters.concat([mk("peaking", 320, -c, 0.8)]), (fl) => mudExcess(bands(mix.spec, fl, sr)), L.mudOverBeatDb - L.margin, L.maxMudCutDb);
             filters.push(mk("peaking", 320, -mudCut, 0.8)); plan.push("mud");
         }
 
         // 3. boomy low end, against the beat (a gentle shelf below 120 Hz)
         let lowCut = 0;
-        if (ref && lowExcess(bands(mix.spec, filters, sr)) > L.lowOverBeatDb) {
+        if (ref && lowExcess(bands(mix.spec, filters, sr)) > L.lowOverBeatDb && L.maxLowCutDb >= 0.5) {
             lowCut = smallestCut((c) => filters.concat([mk("lowshelf", 120, -c, 0.707)]), (fl) => lowExcess(bands(mix.spec, fl, sr)), L.lowOverBeatDb - L.margin, L.maxLowCutDb);
             filters.push(mk("lowshelf", 120, -lowCut, 0.707)); plan.push("low");
         }
@@ -288,7 +288,7 @@
             if (channels.length > 1) bits.push(`left/right ${Math.abs(lrGap).toFixed(1)} dB off the beat`);
             lines.push("Producer check after mastering: " + bits.join(", ") + ". All inside the limits, so nothing needed fixing.");
         }
-        heard.after = after; heard.makeupDb = makeup;
+        heard.after = after; heard.makeupDb = makeup; heard.cuts = { lowDb: lowCut, mudDb: mudCut };   // what was really taken out (0 when a fix was taken back); the listen-check loop keeps count
         delete mix.spec; if (ref) delete ref.spec; if (after) delete after.spec;
         return { fixes: plan, lines, heard };
     }

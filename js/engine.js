@@ -207,6 +207,13 @@ class SampledInstrument extends Tone.ToneAudioNode {
     this.live = [];
     this.id = null;
     this.opts = {};
+    // The highest note an 808 plays before it drops an octave (MIDI; 41 = F2, 87 Hz). A genre can lower it with fx.bassTop:
+    // Afrobeats uses 35 (B1), so every 808 root sits between C1 and B1 (33-62 Hz), where real Afrobeats 808s sit (v2.35.0).
+    this.top808 = 41;
+    // Level (0-1) of a second, quieter 808 an octave above each note (genre fx.bassUp, 0 = off): the 808's second harmonic, which a note this low
+    // does not have on its own and the real tracks do (70-110 Hz). It is the same recording re-pitched, so it dies away twice as fast.
+    // Both belong to this instrument, not to the module: another engine (an offline render of another genre) must not change them.
+    this.up808 = 0;
   }
   // opts: { attack, release, gain (dB), glide (seconds), maxRate }
   use(id, opts) { this.id = id; this.opts = Object.assign({}, opts || {}); this.set_ = instrumentSet(id); return this; }
@@ -219,13 +226,13 @@ class SampledInstrument extends Tone.ToneAudioNode {
     (Array.isArray(notes) ? notes : [notes]).forEach(n => this._note(n, duration, time, velocity));
   }
 
-  _note(note, duration, t, velocity) {
+  _note(note, duration, t, velocity, up) {
     const ctx = this.ctx, set = this.set_, info = set.info, o = this.opts;
     let midi = Tone.Frequency(note).toMidi();
     // A player moves a part into the range the instrument can play: shift by octaves until it sits inside it
     // (a bit of room at both ends, the recordings can be re-pitched a few semitones)
     const lowest = set.notes[0], highest = set.notes[set.notes.length - 1];
-    if (info.kind === "808") { while (midi > 41) midi -= 12; while (midi < 24) midi += 12; }
+    if (info.kind === "808") { while (midi > this.top808) midi -= 12; while (midi < 24) midi += 12; if (up) midi += 12; }
     else { while (midi < lowest - 4) midi += 12; while (midi > highest + 5) midi -= 12; }
     // nearest recording
     let root = set.notes[0];
@@ -233,7 +240,7 @@ class SampledInstrument extends Tone.ToneAudioNode {
     const buffer = set.buffers[root];
     const rate = Math.pow(2, (midi - root) / 12);
     const kind = info.kind;
-    const gain = Math.max(0.0001, velocity * Math.pow(10, (o.gain || 0) / 20));
+    const gain = Math.max(0.0001, velocity * Math.pow(10, (o.gain || 0) / 20) * (up ? this.up808 : 1));
     const attack = o.attack !== undefined ? o.attack : (kind === "sustain" ? 0.04 : 0.002);
     const release = o.release !== undefined ? o.release : (kind === "sustain" ? 0.22 : kind === "808" ? 0.09 : 0.3);
     const hold = Math.max(0.05, duration);
@@ -242,11 +249,11 @@ class SampledInstrument extends Tone.ToneAudioNode {
     const src = ctx.createBufferSource(), amp = ctx.createGain();
     src.buffer = buffer;
     // 808 glide: a note that starts while the last one still rings slides up or down from it
-    if (kind === "808" && o.glide && this.lastRate && this.lastEnd > t - 0.02) {
+    if (kind === "808" && !up && o.glide && this.lastRate && this.lastEnd > t - 0.02) {
       src.playbackRate.setValueAtTime(this.lastRate, t);
       src.playbackRate.linearRampToValueAtTime(rate, t + o.glide);
     } else src.playbackRate.value = rate;
-    if (kind === "808") { this.lastRate = rate; this.lastEnd = t + hold; }
+    if (kind === "808" && !up) { this.lastRate = rate; this.lastEnd = t + hold; }
 
     // Notes longer than the recording: loop its steady middle
     let end = t + Math.min(natural, hold + release);
@@ -268,6 +275,7 @@ class SampledInstrument extends Tone.ToneAudioNode {
     src.onended = () => { try { amp.disconnect(); } catch (err) { /* already gone */ } };
     this.live = this.live.filter(v => v.end > ctx.currentTime);
     this.live.push({ end, amp, src });
+    if (kind === "808" && !up && this.up808 > 0) this._note(note, duration, t, velocity, true);
   }
 
   releaseAll() {
@@ -323,7 +331,10 @@ function createEngine(opts = {}) {
   // A gentle high shelf ("air") ahead of the master compressor. Each genre sets its own amount (fx.air, dB; genrefeel.js):
   // R&B and Afro-Lust are dark by nature and lose their top end on a phone speaker.
   const airShelf = new Biquad("highshelf", 9000, { gain: 0 }).connect(compressor);
-  const master = new Tone.Gain(MASTER_BASE).connect(airShelf);
+  // v2.35.0: a presence shelf ahead of it (genre fx.presence, dB; 0 = off), a wide gentle shelf from about 1.8 kHz up that takes a little
+  // off the snare, clap, hats and shaker: real Afrobeats measures 2-3 dB less at 1.6-6 kHz than ours did.
+  const presenceShelf = new Biquad("highshelf", 1800, { gain: 0 }).connect(airShelf);
+  const master = new Tone.Gain(MASTER_BASE).connect(presenceShelf);
 
   // Reverb and delay: shared, fed by small "send" gains
   const reverb = new Tone.Reverb({ decay: opts.reverbDecay || 2.5, preDelay: 0.02 }).connect(master);
@@ -345,7 +356,9 @@ function createEngine(opts = {}) {
   // v2.31.0: the tone of the music bed (genre fx.bedLow / fx.bedHigh, dB; 0 = off): a low shelf (body at 150-400 Hz) and a high shelf
   // (less at 2.5 kHz and up). Real Afrobeats keys, guitars and pads are warm and round; ours were thin and bright (1.6-6 kHz about 5 dB hotter).
   const bedHigh = new Biquad("highshelf", 2400, { gain: 0 }).connect(vocalEQ);
-  const bedLow = new Biquad("lowshelf", 200, { gain: 0 }).connect(bedHigh);
+  // v2.35.0: and a wide dip around 900 Hz (fx.bedMid, dB): the keys and guitars were 3 dB hotter than the real tracks at 600 Hz-1.6 kHz
+  const bedMid = new Biquad("peaking", 900, { gain: 0, Q: 0.6 }).connect(bedHigh);
+  const bedLow = new Biquad("lowshelf", 200, { gain: 0 }).connect(bedMid);
   const harmonyWide = new SideBoost({ gain: 1 }).connect(bedLow);       // genre fx.width: set by applyFx (1 = off)
   const harmonyHP = new Biquad("highpass", 100).connect(harmonyWide);
   const harmonyLevel = new Tone.Gain(1).connect(harmonyHP);  // section level
@@ -404,6 +417,9 @@ function createEngine(opts = {}) {
   const bassDrive = new Tone.Chebyshev(3).connect(bassLP);
   bassDrive.wet.value = 0;                       // set per 808 / bass by applySound
   const bass = new SampledInstrument().connect(bassDrive);
+  // The 808's own drive (per sound) plus the genre's (fx.bassDrive, v2.35.0): the third harmonic of a 33-62 Hz note lands at 100-185 Hz
+  // and carries the bass on small speakers; real Afrobeats 808s hold about a fifth of their energy there
+  const setBassDrive = () => { try { bassDrive.wet.value = Math.min(0.85, (E.bassDriveOwn || 0) + (E.bassDriveFx || 0)); } catch (err) { /* not ready */ } };
   panFor("bass", bassDuck);
 
   // Log drum: a low wooden / struck recording (marimba, balafon, mbira) played short
@@ -469,7 +485,7 @@ function createEngine(opts = {}) {
     instruments, pan, trackAnalyser, masterAnalyser,
     kick, snare, clap, rim, hat, openhat, shaker, perc, bell, bass, logdrum, chordSynth, pad, pluck, lead,
     chordFilter, padFilter, pluckFilter, leadFilter, bassDrive,
-    master, airShelf, compressor, cleanPath, masteredPath, masterLow, vocalEQ, harmonyWide, percWide, bedLow, bedHigh,
+    master, airShelf, presenceShelf, compressor, cleanPath, masteredPath, masterLow, vocalEQ, harmonyWide, percWide, bedLow, bedMid, bedHigh,
     sampler, reverb, reverbSend, delay, delaySend, drumBus, harmonyLevel, harmonyDuck, bassDuck,
     outGain,
     reverbDecay: opts.reverbDecay || 2.5, masteringOn: false
@@ -529,7 +545,7 @@ function createEngine(opts = {}) {
       // to the same level; picking another instrument changes the SOUND and not the LEVEL.
       E.lvl[track] = Math.pow(10, sampledLevel(id, role) / 20);
       safe(() => {
-        if (track === "bass") bassDrive.wet.value = setup.drive || 0;
+        if (track === "bass") { E.bassDriveOwn = setup.drive || 0; setBassDrive(); }
         if (track === "chords") { chordFilter.frequency.value = setup.filter || 9000; chordChorus.wet.value = setup.chorus; }
         if (track === "pad") { padFilter.frequency.value = setup.filter || 8000; padChorus.wet.value = Math.max(setup.chorus, 0.25); }
         if (track === "pluck") pluckFilter.frequency.value = setup.filter || 10000;
@@ -575,9 +591,15 @@ function createEngine(opts = {}) {
       delaySend.gain.value = fx.delay.send * m.dly;
       delay.feedback.value = fx.delay.feedback;
       airShelf.gain.value = (fx.air || 0) + m.air;
+      presenceShelf.gain.value = fx.presence || 0;
       harmonyWide.width.value = fx.width || 1;
       bedLow.gain.value = fx.bedLow || 0;
       bedHigh.gain.value = fx.bedHigh || 0;
+      bedMid.gain.value = fx.bedMid || 0;
+      E.bassDriveFx = fx.bassDrive || 0; setBassDrive();                // genre fx.bassDrive: more of the 808's harmonics (added to the sound's own drive)
+      bass.top808 = Math.max(35, fx.bassTop || 41);                    // genre fx.bassTop: where the 808 folds down an octave (never under B1)
+      bass.up808 = Math.max(0, Math.min(0.8, fx.bassUp || 0));         // genre fx.bassUp: the level of the octave-up 808 layer
+      E.bassTop = bass.top808; E.bassUp = bass.up808;
       percWide.width.value = fx.percWidth || 1;
       snareSend.gain.value = fx.snareVerb || 0;
       rimSend.gain.value = fx.rimVerb || 0;

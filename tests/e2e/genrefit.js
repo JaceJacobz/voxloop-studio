@@ -45,7 +45,9 @@ const PORT = process.env.PORT || 8080, N = +(process.env.N || 60);
   { const s = share('afrohouse/gqom', 'bass', ['808-boom', '808-punch']); check('gqom: a punchy or booming 808 rather than the soft deep one', s >= 0.6, pc(s)); }
   { const s = share('amapiano/privateschool', 'bass', PLAYED); check('amapiano private-school keeps a played (jazzy) bass', s >= 0.6, pc(s)); }
   for (const k of ['afrobeats/afroswing', 'afrobeats/streetpop', 'afrobeats/afrorave']) { const s = share(k, 'bass', SUB); check(k + ': street and club Afrobeats sit on an 808 sub', s >= 0.5, pc(s)); }
-  for (const k of ['afrobeats/smooth', 'afrobeats/afropop', 'afrobeats/highlife', 'afrobeats/afrorb']) { const s = share(k, 'bass', PLAYED); check(k + ': the live-band styles keep the played bass', s >= 0.6, pc(s)); }
+  // v2.31.0 (round 2): the real Afrobeats tracks sit on an 808 sub even in the smooth styles, so Smooth, Afropop and Afro R&B lean to the soft 808s
+  for (const k of ['afrobeats/smooth', 'afrobeats/afropop', 'afrobeats/afrorb']) { const s = share(k, 'bass', SUB); check(k + ': the smooth styles sit on a soft 808 sub like the real tracks', s >= 0.6, pc(s) + ' sub'); }
+  for (const k of ['afrobeats/highlife']) { const s = share(k, 'bass', PLAYED); check(k + ': the live-band style keeps the played bass', s >= 0.6, pc(s)); }
 
   // the log drum is a low wooden voice
   { let worst = 0, wk = ''; for (const k of allKeys) { const s = share(k, 'log', ['mbira']); if (s > worst) { worst = s; wk = k; } } check('the log drum is never (mostly) a thumb piano: mbira at most 20% in any style', worst <= 0.2, pc(worst) + ' in ' + wk); }

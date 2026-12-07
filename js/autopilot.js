@@ -283,17 +283,20 @@
     }
 
     // ------------------------------------------------------------------ the steps
+    // v2.31.2: the Style you pick in the Mix step wins. Autopilot used to put it back to "Auto-detect" and use its own reading of the beat.
+    // (Its own detection is only used while the Style is still on "Auto-detect from my beat".)
+    function chosenStyle() { const e = $("mix-style"); return e && e.value && e.value !== "auto" ? e.value : null; }
     async function profileNow() {
         const S = window.VLState; let genreId = "universal", delivery = "unknown", voice = null, keyKnown = false, quality = null;
         try {
             const MB = window.VLMixBrain;
             if (MB && MB.ready && MB.ready()) {
                 const kk = keyOf(S.beatKey), key = kk ? { rootPc: kk.rootPc, scale: kk.scale } : undefined;
-                const ctx = await MB.profile(S, { beat: S.beatBuffer, vocal: S.preparedVocal || S.vocalBuffer, styleId: "auto", key });
-                if (ctx) { if (ctx.prof) { delivery = ctx.prof.delivery || delivery; voice = ctx.prof.voice || null; quality = ctx.prof.quality; } if (ctx.genre && ctx.genre.id) genreId = ctx.genre.id; }
+                const ctx = await MB.profile(S, { beat: S.beatBuffer, vocal: S.preparedVocal || S.vocalBuffer, styleId: chosenStyle() || "auto", key });
+                if (ctx) { if (ctx.prof) { delivery = ctx.prof.delivery || delivery; voice = ctx.prof.voice || null; quality = ctx.prof.quality; } if (ctx.genre && ctx.genre.id) genreId = chosenStyle() ? (ctx.genre.genreId || ctx.genre.id) : ctx.genre.id; }
             }
         } catch (e) { console.warn("Autopilot: profile failed", e); }
-        try { if (genreId === "universal" && window.VLGenre) { const g = window.VLGenre.detect(chans(S.beatBuffer).map((c) => c.subarray(0, Math.min(c.length, S.beatBuffer.sampleRate * 120))), S.beatBuffer.sampleRate, { bpm: S.beatBpm || 100 }); if (g && g.decided) genreId = g.styleId; } } catch (e) { /* keep universal */ }
+        try { if (genreId === "universal" && !chosenStyle() && window.VLGenre) { const g = window.VLGenre.detect(chans(S.beatBuffer).map((c) => c.subarray(0, Math.min(c.length, S.beatBuffer.sampleRate * 120))), S.beatBuffer.sampleRate, { bpm: S.beatBpm || 100 }); if (g && g.decided) genreId = g.styleId; } } catch (e) { /* keep universal */ }
         keyKnown = !!keyOf(S.beatKey);
         return { genreId, delivery, voice, keyKnown, vocalQuality: quality, voiceConfidence: voice ? voice.confidence : null };
     }
@@ -315,28 +318,44 @@
         lines.push("Placed the vocal " + (Math.abs(v) < 0.0005 ? "exactly where it was recorded" : (v > 0 ? "later" : "earlier") + " by " + Math.abs(v).toFixed(3) + " s") + " (" + Math.round(d.confidence * 100) + "% sure).");
         note("align", lines); window.VLAutopilot.alignment = d;
     }
-    // A second opinion on which note is home: the singer's melody. The beat alone can be ambiguous between a major key and its
-    // relative minor (same seven notes), so where the melody lands and rests gets a vote (AutoDecide.keyDecision weighs the two).
-    async function refineKey(S) {
+    // v2.34.0: THE BEAT'S KEY IS THE BEAT'S OWN. What the singer sings never decides it. When Voxloop is not sure of it, it says what it thinks and asks
+    // (AutoDecide.keyAsk decides when: under 30% sure, a beat that plays notes of two different keys, or no key found). A major key and its relative minor
+    // are the same seven notes, so that is not asked. Your answer becomes the key ("set by you": exact, never second-guessed); "keep going" leaves
+    // the beat's own reading and the tuner stays gentle with the notes in doubt.
+    const NN12 = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    function keyBeat(bk) { const k = keyOf(bk); return k ? { rootPc: k.rootPc, scale: k.scale, confidence: bk.confidence, source: bk.source, alsoFits: bk.alsoFits } : null; }
+    const keyName = (k) => k.key + " " + String(k.scale).toLowerCase();
+    async function confirmKey() {
         A.keyNotes = null;
         try {
-            const MT = window.MusicTheory, Fx = window.VLFx, vb = S.preparedVocal || S.vocalBuffer, bk = S.beatKey;
-            if (!MT || !MT.keyFromMelody || !Fx || !Fx.runTask || !vb || !bk || !bk.key || bk.source === "Beat Lab" || bk.source === "set by you") return;      // told to it: not second-guessed
-            const sr = vb.sampleRate, d = vb.getChannelData(0), mono = Float32Array.from(d.subarray(0, Math.min(d.length, Math.round(90 * sr))));
-            const r = await Fx.runTask("analyze", { mono, sr });
-            if (!r || !r.notes || r.notes.length < 6) return;
-            const g = MT.keyFromMelody(r.notes, r.hop / r.sr);
-            const bkO = keyOf(bk);
-            if (!g || !bkO) return;
-            const dec = window.AutoDecide.keyDecision({ beat: { rootPc: bkO.rootPc, scale: bkO.scale, tonicConfidence: bk.tonicConfidence, source: bk.source }, singer: { rootPc: g.rootPc, scale: g.scale, tonicConfidence: g.tonicConfidence }, notes: r.notes.length });
-            if (dec.change) {
-                const NN = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-                S.beatKey = Object.assign({}, bk, { key: NN[dec.to.rootPc], scale: dec.to.scale, rootPc: dec.to.rootPc, mode: dec.to.scale === "Minor" ? "aeolian" : "ionian", modeRoot: NN[dec.to.rootPc], source: "beat + melody", alsoFits: [{ key: bk.key, scale: String(bk.scale).toLowerCase().indexOf("min") === 0 ? "Minor" : "Major", rootPc: bkO.rootPc }].concat(Array.isArray(bk.alsoFits) ? bk.alsoFits : []) });
-                const kv = $("beat-key"); if (kv) { kv.textContent = NN[dec.to.rootPc] + " " + dec.to.scale; const sm = kv.parentElement && kv.parentElement.querySelector("small"); if (sm) sm.textContent = "Chords and melody together • also fits " + dec.alsoFits + " (same notes)"; }
-                if (window.VLKeyFits) window.VLKeyFits.render();
-            }
-            A.keyNotes = dec.why;
-        } catch (e) { console.warn("Key second opinion failed, kept the beat's key:", e); }
+            const D = Deck(), S = window.VLState, AD = window.AutoDecide, ask = AD.keyAsk({ beat: keyBeat(S.beatKey) });
+            A.keyAsk = ask; if (!ask.ask) return;
+            if (!D || !D.isOpen) { note("analyze", ask.why.concat(["The Autopilot window is not open, so nothing could be asked: the beat's own reading is used and the tuner stays gentle with the notes in doubt."])); return; }
+            const esc = (t) => String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+            const g = ask.guess, none = ask.reason === "none", buttons = [];
+            if (g) buttons.push({ id: "guess", label: "Yes, it is " + keyName(g), sub: "Use my best guess", kind: "primary" });
+            ask.options.forEach((o, i) => buttons.push({ id: "alt" + i, label: "It is " + keyName(o), sub: o.relative ? "the same notes as " + keyName(g || o) : "", kind: "secondary" }));
+            buttons.push({ id: "picked", label: "Use the key I picked above", kind: "secondary" });
+            buttons.push({ id: "keep", label: none ? "I do not know, keep going" : "I am not sure either, keep going", sub: none ? "the tuner will have no key to follow" : "I will tune to my best guess and say in the report that it was a guess", kind: "secondary" });
+            const pick = '<div class="apd-keypick"><label>Pick the key<select id="apd-key-root" aria-label="Key note">' + NN12.map((n, i) => '<option value="' + i + '"' + (g && g.rootPc === i ? " selected" : "") + ">" + n + "</option>").join("") + '</select></label>' +
+                '<label>Scale<select id="apd-key-scale" aria-label="Major or minor"><option value="Major"' + (g && g.scale === "Major" ? " selected" : "") + '>Major</option><option value="Minor"' + (g && g.scale === "Minor" ? " selected" : "") + ">Minor</option></select></label></div>";
+            const answer = await D.ask({
+                key: "analyze", title: none ? "What key is the beat in?" : "Is this the beat's key?",
+                html: '<p class="apd-text">' + ask.why.map(esc).join(" ") + "</p>" + '<p class="apd-hint apd-hint-left">Tuning needs the right key. If you know it (BandLab and Tunebat show it), pick it. The way you sing never changes the key.</p>' + pick,
+                buttons,
+                onDone(el, id) { const r = el.querySelector("#apd-key-root"), sc = el.querySelector("#apd-key-scale"); A.keyPicked = r && sc ? { key: NN12[parseInt(r.value, 10)], scale: sc.value } : null; }
+            });
+            const K = window.VLKeyFits; let chosen = null, line;
+            if (answer === "guess" && g) chosen = { key: g.key, scale: g.scale };
+            else if (/^alt\d$/.test(answer)) { const o = ask.options[+answer.slice(3)]; if (o) chosen = { key: o.key, scale: o.scale }; }
+            else if (answer === "picked") chosen = A.keyPicked;
+            if (chosen && K && K.swapTo(chosen, { asked: true })) {
+                line = "You said the beat's key is " + keyName(chosen) + (g && keyName(g) !== keyName(chosen) ? " (my best guess was " + keyName(g) + ")" : "") + ", so tuning follows " + keyName(chosen) + ".";
+            } else if (chosen) { line = "Could not set the key to " + keyName(chosen) + "."; }
+            else line = none ? "No key was given, so the tuner has no key to follow." : "You chose to keep going. The beat's own reading, " + keyName(g) + ", is used for tuning and it was only a guess" + (g.pct != null ? " (" + g.pct + "% sure)" : "") + ".";
+            if (A.cancelled) throw new Cancelled();
+            note("analyze", [line]);
+        } catch (e) { if (e instanceof Cancelled) throw e; console.warn("Key question failed, kept the beat's own reading:", e); }
     }
     async function stepAnalyze() {
         A.current = "analyze"; say("Listening: tempo, key and the voice…");
@@ -346,13 +365,13 @@
         // done when the beat tempo is shown and the vocal pitch has been read (the key may legitimately stay unknown)
         await waitFor(() => { const b = $("beat-bpm"); return b && !/^[…\s]*$/.test(b.textContent) && b.textContent.trim() !== "—" && S.vocalPitch; }, 90000, "the analysis");
         await waitFor(() => S.beatKey || ($("beat-key") && $("beat-key").textContent.trim() !== "—" && $("beat-key").textContent.trim() !== "…"), 30000, "the key").catch(() => { /* unknown key is allowed */ });
-        await refineKey(S);
+        A.keyAsk = window.AutoDecide.keyAsk({ beat: keyBeat(S.beatKey) });         // v2.34.0: decided here, asked between the steps (confirmKey)
         const bpm = S.beatBpm, k = keyOf(S.beatKey);
         const prof = await profileNow(); A.prof = prof;
         const lines = [];
         lines.push("Beat tempo " + (bpm ? Math.round(bpm * 10) / 10 + " BPM" : "not found") + (k ? ", key " + k.label : ", key not found") + ".");
-        if (A.keyNotes && A.keyNotes.length) A.keyNotes.forEach((t) => lines.push(t));
-        { const bk = S.beatKey, fits = bk && bk.source !== "set by you" && bk.source !== "Beat Lab" && Array.isArray(bk.alsoFits) ? bk.alsoFits : [];
+        if (A.keyAsk && A.keyAsk.ask) A.keyAsk.why.forEach((t) => lines.push(t));
+        { const bk = S.beatKey, fits = bk && !(A.keyAsk && A.keyAsk.ask) && bk.source !== "set by you" && bk.source !== "Beat Lab" && Array.isArray(bk.alsoFits) ? bk.alsoFits : [];
           if (fits.length) {
               const nr = fits.find((f) => f.nearSet);
               lines.push("Also fits: " + fits.map((f) => f.key + " " + f.scale).join(" or ") + (nr ? "." : " (the same chords read either way).") + " I tuned so that neither " + (bk.tieNotes && bk.tieNotes.length ? "unplayed note" : "reading") + " gets pulled; tap \"Use " + fits[0].key + " " + fits[0].scale + "\" under the key if you know it is that one.");
@@ -395,24 +414,26 @@
         await waitFor(() => shown("tune-section"), 15000, "the pitch step");
         stepBar("tune");
         const S = window.VLState, AD = window.AutoDecide;
-        S.autopilotTuneCap = null; S.autopilotKeyOnly = false; S.autopilotDelivery = A.prof.delivery;
+        S.autopilotTuneCap = null; S.autopilotKeyOnly = false; S.autopilotExact = false; S.autopilotDelivery = A.prof.delivery;
         const stT = $("tune-status"), beforeT = stT.textContent;
         if (!A.stepAuto.tune) await manualGate("tune");
         const ranT = !A.stepAuto.tune && stT.textContent !== beforeT && /done|Tuned|corrected/i.test(stT.textContent) && !$("tune-run-button").disabled && !!S.tunedVocal;
         if (ranT) { note("tune", "You corrected the pitch yourself; Autopilot kept your result."); return; }
         if (A.stepAuto.tune) {
-            const d = AD.tuneDecision({ delivery: A.prof.delivery, voiceConfidence: A.prof.voiceConfidence });
+            const d = AD.tuneDecision({ delivery: A.prof.delivery, voiceConfidence: A.prof.voiceConfidence, exact: true });
             setCheck("tune-auto", true); setCheck("tune-auto-key", true); setCheck("tune-phrases", true);
             note("tune", d.why);
             if (!d.on) { A.skippedTune = true; return; }
             S.autopilotTuneCap = d.strengthCap;
             S.autopilotKeyOnly = true;                                  // the target is the beat's key, every time: no line keeps the singer's own notes outside it
+            S.autopilotExact = !!d.exact;                               // and, for a sung or sung-and-rapped take, every sung note lands ON its key note (v2.31.2), not just near it
         }
         const st = $("tune-status"); st.textContent = "";
         $("tune-run-button").click();
         await waitFor(() => /done|Tuned|failed|corrected/i.test(st.textContent) && !$("tune-run-button").disabled, 300000, "pitch correction");
-        const keyOnlyRun = !!S.autopilotKeyOnly; S.autopilotKeyOnly = false;        // only Autopilot's own run is key-only: a run you start by hand later follows your checkboxes
+        const keyOnlyRun = !!S.autopilotKeyOnly, exactRun = !!S.autopilotExact; S.autopilotKeyOnly = false; S.autopilotExact = false;        // only Autopilot's own run is key-only: a run you start by hand later follows your checkboxes
         note("tune", st.textContent);
+        if (exactRun) note("tune", "Exact landing: each sung note was put on its key note (the middle of the note, not just near it), with a quick move onto it; the wobble inside held notes is calmed, not removed. Rapped or spoken lines were left as performed.");
         if (S.tuneWhy && S.tuneWhy.length) note("tune", "Why: " + S.tuneWhy.join("; ") + ".");
         const oc = S.octaveResult;
         if (oc && (oc.heard || oc.why)) note("tune", ["Octave check. " + (oc.heard || []).join(" ")].concat(oc.why || []));
@@ -437,9 +458,10 @@
             const lowMem = typeof navigator !== "undefined" && navigator.deviceMemory ? navigator.deviceMemory <= 4 : false;
             const d = AD.mixDecision({ genreId: A.prof.genreId, delivery: A.prof.delivery, keyKnown: A.prof.keyKnown, vocalQuality: A.prof.vocalQuality, fromBeatLab: bkSrc === "Beat Lab", lowMemory: lowMem });
             window.VLState.autopilotFillGate = d.fillGate === "autopilot";
-            setSelect("mix-style", "auto"); setSelect("mix-ambience", "auto"); setSelect("mix-resonance", "auto"); setSelect("mix-calm", "auto");
+            const styleYou = chosenStyle(); if (!styleYou) setSelect("mix-style", "auto"); setSelect("mix-ambience", "auto"); setSelect("mix-resonance", "auto"); setSelect("mix-calm", "auto");
             setSelect("mix-polish", d.polish); setSelect("mix-balance", d.balance); setSelect("instrument-balance", d.instrumentBalance); setSelect("harmony-select", String(d.harmony));
             setCheck("beat-enhance", d.beatEnhance); setCheck("fill-instruments", d.fillInstruments);
+            if (styleYou) { const so = $("mix-style"), nm = so && so.selectedOptions && so.selectedOptions[0] ? so.selectedOptions[0].textContent : styleYou; note("mix", "Style: you chose \"" + nm + "\", so Autopilot used that for the tuning speed, the mix and the master instead of guessing the genre from the beat."); }
             note("mix", d.why);
         } else note("mix", "Using the mix options you chose.");
         const st = $("automix-status"); if (st) st.textContent = "";
@@ -472,6 +494,7 @@
             await confirmAlignment();                                           // you confirm the line-up first
             await pickParts();                                                  // then choose what you want to do yourself
             await runStep("analyze", stepAnalyze);
+            await confirmKey();                                                 // v2.34.0: not sure of the beat's key? it says what it thinks and asks you
             await runStep("clean", stepClean);
             await runStep("tune", stepTune);
             await runStep("mix", stepMix);
@@ -530,7 +553,7 @@
     }
     window.addEventListener("vl-sent-from-studio", askHowToFinish);
 
-    window.VLAutopilot = { state: A, run, startPreview, cancel: () => { A.cancelled = true; }, get summary() { return A.summary; } };
+    window.VLAutopilot = { state: A, run, _confirmKey: confirmKey, startPreview, cancel: () => { A.cancelled = true; }, get summary() { return A.summary; } };
     document.addEventListener("DOMContentLoaded", () => {
         buildCard(); Object.keys(SECTION).forEach((s) => stepBar(s));
         ["vocal-input", "beat-input"].forEach((id) => { const e = $(id); if (e) e.addEventListener("change", maybeStart); });

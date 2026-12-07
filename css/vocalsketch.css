@@ -76,3 +76,9 @@
 .vs-tappad[hidden]{display:none}
 .vocalsketch .vs-stepper input#vs-nudgeval { width: 88px; font-size: .85rem; }
 .vocalsketch #vs-mixcard .vs-row { align-items: flex-end; }
+
+/* v2.32.0: the way back to "Hear it with your voice" from the Beat tab (it sits outside the .vocalsketch panel, so it has its own look) */
+.vs-hearlink { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px; margin: 0 0 12px; border: 1px solid var(--line-strong, #3d3659); border-radius: 14px; background: var(--surface-2, #1f1b2b); min-width: 0; }
+.vs-hearlink[hidden] { display: none; }
+.vs-hearlink-text { flex: 1 1 200px; min-width: 0; font-size: .85rem; line-height: 1.4; color: var(--text-2, #c6c2d8); }
+.vs-hearlink-btn { flex: 0 1 auto; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--accent-strong, #6a48f0); color: #fff; font-weight: 600; cursor: pointer; }
