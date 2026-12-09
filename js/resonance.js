@@ -68,10 +68,13 @@
         // ---- 3. ghost harmony: an octave is airy; a third in the key is a faint chord; a high voice can't take an octave up
         let halo = "off", haloWhy = "";
         if (!rapped) {
-            if (prof.range === "high" || prof.f0 > 330) { halo = key ? "third" : "octave"; haloWhy = prof.f0 > 330 ? "this is a high voice, so an octave up would be too shrill; a third up in the key is gentler" : "a high voice, so a third up in the key"; }
+            // v2.37.0: an octave-up ghost on a low male voice is the "young, thin" sound: it lifts the voice's weight into a light shimmer. Low voices
+            // keep the double and the echo and get no octave-up layer (Bold still does what you asked).
+            if (prof.lowMale && mode !== "bold") { halo = "off"; haloWhy = "no octave-up ghost on a low voice: it would make it sound lighter and younger"; }
+            else if (prof.range === "high" || prof.f0 > 330) { halo = key ? "third" : "octave"; haloWhy = prof.f0 > 330 ? "this is a high voice, so an octave up would be too shrill; a third up in the key is gentler" : "a high voice, so a third up in the key"; }
             else if (genreId === "rnb" && key) { halo = "third"; haloWhy = "R&B likes a faint chord, so a third up in the key"; }
             else { halo = "octave"; haloWhy = "an octave up gives the airy shimmer"; }
-            if (halo !== "octave" && !key) { halo = "octave"; haloWhy += " (the key isn't known, so an octave instead)"; }
+            if (halo !== "octave" && halo !== "off" && !key) { halo = "octave"; haloWhy += " (the key isn't known, so an octave instead)"; }
         } else haloWhy = "no ghost harmony on a rapped vocal";
         const haloBelow = below(19, 12, 30);
 

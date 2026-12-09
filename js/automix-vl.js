@@ -76,7 +76,10 @@ function calculateAutoMixParams(vocalBuffer, beatBuffer, metadata = {}) {
 
   // A. Auto High-Pass Cutoff (placed 25Hz below the vocal's lowest note)
   const lowestPitch = metadata.minPitchHz || 110;
-  const hpfCutoff = Math.max(75, Math.min(150, lowestPitch - 25));
+  let hpfCutoff = Math.max(75, Math.min(150, lowestPitch - 25));
+  // v2.37.0: a low male voice's lowest notes sit at 110-130 Hz, and a 98 Hz cut takes 1.4 dB off a 125 Hz note's fundamental (the warmth).
+  // 0.62 x the lowest note keeps the whole fundamental and still removes everything that is rumble.
+  if (metadata.lowMale) hpfCutoff = Math.max(60, Math.min(hpfCutoff, Math.round(lowestPitch * 0.62)));
 
   // B. Auto Compressor Thresholds (calibrated to the singing's own level)
   const peakThresh = Math.max(-36, vocalStats.peakDb - 7);    // Clamps top 7dB spikes
@@ -728,8 +731,13 @@ async function processAutomix(state, options) {
   const studioStack = (state.studioStack && state.studioStack.leadReference && state.studioStack.extras > 0 &&
     Math.abs(state.studioStack.leadReference.duration - vocal.duration) < 0.02) ? state.studioStack : null;
 
+  metadata.lowMale = !!(brain && brain.prof && brain.prof.lowMale);
   const first = calculateAutoMixParams(vocal, beat, metadata);
   if (brain) first.chain = MB.chain(brain);
+  // Voice depth (v2.37.0): the voice's resonances move down a little (pitch untouched) so a low voice does not come out thin and young.
+  // v2.37.1: only when asked for (the picker under the finished mix); the first mix never changes it by itself.
+  const depthPlan = MB && MB.depth ? MB.depth(brain || {}, opt.depth || "off") : { semis: 0, note: null };
+  let depthApplied = false;
 
   // No level-matching module: fall back to one fixed balance.
   if (!Levels) return renderFixedMix(vocal, beat, offset, first);
@@ -770,6 +778,8 @@ async function processAutomix(state, options) {
     setStatus("Cleaning up and balancing the vocal…");
     await nextFrame();
     const prepOpts = { highPassHz: first.hpfCutoff };
+    if (metadata.lowMale) prepOpts.lowVoice = true;                                        // a low voice keeps its body (v2.37.0)
+    if (depthPlan.semis > 0) { prepOpts.depthSemis = depthPlan.semis; prepOpts.f0 = brain && brain.prof && brain.prof.f0 || 160; }
     // Harshness control (the Calm stage): off / gentle / standard / firm
     const CALM = {
       off: false,
@@ -785,7 +795,9 @@ async function processAutomix(state, options) {
     if (recipe) prepOpts.eq = recipe.eq;
     if (studioStack) prepOpts.phraseEven = false;      // it would lift the soft lanes and lower the lead toward each other
     const prepared = Studio.prepareVocal(vocal, prepOpts);
-    lines.push(...prepared.report);
+    lines.push(...prepared.report.filter((l) => !/^Voice depth:/.test(l)));        // the depth line below says why
+    if (prepared.details && prepared.details.depth && prepared.details.depth.applied) { depthApplied = true; if (depthPlan.note) lines.push(depthPlan.note); }
+    if (metadata.lowMale) lines.push("Low voice: kept its body. The low cut sits at " + Math.round(first.hpfCutoff) + " Hz (under your lowest note), the low-mid EQ may take away at most 1.5 dB, and there is no octave-up shimmer layer, because that is what makes a low voice sound light and young.");
     working = prepared.buffer;
     strainStrength = (prepared.details && prepared.details.strain && prepared.details.strain.strength) || 0;
     sizzleCutDb = (prepared.details && prepared.details.sizzle && prepared.details.sizzle.applied && prepared.details.sizzle.cutDb) || 0;
@@ -937,7 +949,7 @@ async function processAutomix(state, options) {
         if (bm && bm.medianDb != null && isFinite(bm.medianDb)) floorDb = Math.max(-24, Math.min(-12.5, bm.medianDb));
       } catch (beatTopErr) { /* keep the brightness-reading floor */ }
       // if the vocal was raised an octave the untouched take is in another register, so it is no fair reference: use the lively floor only
-      const raised = !!(state.octaveResult && state.octaveResult.applied);
+      const raised = !!(state.octaveResult && state.octaveResult.applied) || depthApplied;     // a deepened voice is no fair match for the raw take's top end either
       const rawCh = raised ? null : channelsOf(state.vocalBuffer);
       // A take whose very top was turned down for hiss must not get it back: the lift is a bell around 5 kHz, not a shelf that runs up
       // through 8-14 kHz, and it is small (the raw take's 4-9 kHz reading includes some of that hiss, so it is not a fair target)

@@ -134,7 +134,10 @@
         if (presMask > 0.4) notes.push("The beat is strong where the words live (2.5–5 kHz), so the voice gets a little more clarity.");
         if (B.bright > 0.65) notes.push("The beat is bright, so the top end of the voice is held back to avoid piling up harshness.");
         else if (B.bright < 0.35) notes.push("The beat is dark and warm, so the voice can carry more air.");
-        if (mudMask > 0.4) notes.push("The beat is dense around 300 Hz, so the voice's boxy low-mids are cut a bit harder to leave room.");
+        // v2.37.0: a low voice's body lives at 200-500 Hz; a busy beat there (a cover has the original singer in it) is no reason to thin the voice
+        const lowVoice = !!(prof && prof.lowMale);
+        if (lowVoice) r.eq.cutStrength = r.cutStrength = r2(Math.min(r.eq.cutStrength, 0.5));
+        else if (mudMask > 0.4) notes.push("The beat is dense around 300 Hz, so the voice's boxy low-mids are cut a bit harder to leave room.");
 
         // warmth: only as much as the take can take
         r.sat.mix = r2(clamp(r.sat.mix * (0.5 + 0.5 * q), 0.02, 0.18));
@@ -333,5 +336,19 @@
         return { limits: { lowOverBeatDb, mudOverBeatDb, wholeSongMudSlackDb: lowVoice ? 2.5 : 2.0 }, notes };
     }
 
-    root.VLMixBrain = { ready, profile, chain, adaptRecipe, harshness, levels, master, echo, reverbTail, gate, noiseGuard, bloom, enhanceCaps, tune, review, IDEAL_LUFS };
+    // ------------------------------------------------------------------ voice depth (v2.37.0, off by default since v2.37.1)
+    // A voice with a short vocal tract sounds light and young: its resonances (formants) sit high. Moving them down a little, with the pitch
+    // untouched, makes it sound fuller and older. v2.37.0 gave every low male voice 1 semitone on its own; a real baritone then heard his
+    // finished take as "talking" instead of singing, and preferred the version without it. So nothing is guessed any more: the first mix has
+    // no depth change, and the choice sits under the finished mix, where each version can be heard and downloaded.
+    //   mode: "off" (also "auto", from older saved settings) | "touch" (1 st) | "little" (1.5 st) | "much" (2.5 st)
+    const DEPTH = { touch: 1.0, little: 1.5, much: 2.5 };
+    const DEPTH_NAME = { touch: "a touch deeper", little: "deeper", much: "much deeper" };
+    function depth(ctx, mode) {
+        mode = mode || "off";
+        const st = DEPTH[mode] || 0;
+        return { semis: st, note: st ? "Voice depth: you asked for " + DEPTH_NAME[mode] + ", so the resonances were moved down " + st + " semitone" + (st === 1 ? "" : "s") + ", with the pitch unchanged." : null };
+    }
+
+    root.VLMixBrain = { ready, profile, chain, adaptRecipe, depth, harshness, levels, master, echo, reverbTail, gate, noiseGuard, bloom, enhanceCaps, tune, review, IDEAL_LUFS };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -64,6 +64,10 @@ for (const id of ["smooth", "afropop", "afrofusion", "afrorb", "afroswing", "str
   check("balance: the bass sits at or above the kick", b.bass >= 0, "bass " + b.bass);
   check("balance: keys, pad, pluck and lead are 10 dB or more under the kick", b.chords <= -10 && b.pad <= -10 && b.pluck <= -10 && b.lead <= -10);
   check("balance: hat, open hat, shaker and bell are 20 dB or more under the kick", b.hat <= -20 && b.openhat <= -20 && b.shaker <= -20 && b.bell <= -20);
+  // v2.36.0: the melodic parts sit well under the drums in the mids (each one measured alone against four real tracks), the log drum lowest of them
+  check("balance (v2.36.0): the lead and the keys are 15 dB or more under the kick, the pad and the pluck 16 or more, the log drum 9 or more", b.lead <= -15 && b.chords <= -15 && b.pad <= -16 && b.pluck <= -16 && b.logdrum <= -9, "lead " + b.lead + ", keys " + b.chords + ", pad " + b.pad + ", pluck " + b.pluck + ", log " + b.logdrum);
+  check("balance (v2.36.0): the congas and the rim are within 15 dB of the kick (the real tracks are built on them)", b.perc >= -15 && b.rim >= -15, "perc " + b.perc + ", rim " + b.rim);
+  check("the starting faders (mix) moved with the balance: log drum 12 dB or more under the kick, lead 20 or more, the congas and rim within 18 and 16", A.mix.logdrum <= -12 && A.mix.lead <= -20 && A.mix.perc >= -18 && A.mix.rim >= -16, "mix log " + A.mix.logdrum + ", lead " + A.mix.lead + ", perc " + A.mix.perc + ", rim " + A.mix.rim);
 }
 
 // 5. width and density are set for Afrobeats only
@@ -76,10 +80,13 @@ for (const id of ["smooth", "afropop", "afrofusion", "afrorb", "afroswing", "str
   check("Afrobeats: the 808 folds down at B1 (MIDI 35), so every root sits at 33-62 Hz", fx.bassTop === 35, "bassTop " + fx.bassTop);
   check("Afrobeats: the 808 has extra harmonic drive (more than 0, a quarter or less)", fx.bassDrive > 0 && fx.bassDrive <= 0.3, "bassDrive " + fx.bassDrive);
   check("Afrobeats: a presence shelf takes 1.5-3 dB off 1.8 kHz and up", fx.presence <= -1.5 && fx.presence >= -3, "presence " + fx.presence);
-  check("Afrobeats: a second 808 an octave up at half level or less, and a dip of 2-4 dB in the music bed around 900 Hz", fx.bassUp > 0 && fx.bassUp <= 0.6 && fx.bedMid <= -2 && fx.bedMid >= -4, "bassUp " + fx.bassUp + ", bedMid " + fx.bedMid);
-  const everyStyle = Object.keys(T.afrobeats.styles).filter((id) => { const f = RT("afrobeats", id).fx || {}; return f.bassTop !== 35 || !(f.bassDrive > 0) || !(f.presence < 0) || !(f.bassUp > 0) || !(f.bedMid < 0); });
+  check("Afrobeats: a second 808 an octave up at half level or less, and a dip of 3-6 dB in the music bed around 900 Hz", fx.bassUp > 0 && fx.bassUp <= 0.6 && fx.bedMid <= -3 && fx.bedMid >= -6, "bassUp " + fx.bassUp + ", bedMid " + fx.bedMid);
+  // v2.36.0: the music bed is darker from 1-1.5 kHz (the keys, pad, lead and bell make far less tonal energy at 1-3 kHz than before), and the log drum has a low-pass
+  check("Afrobeats (v2.36.0): the music bed's high shelf starts at 1-1.6 kHz and takes 5-8 dB off", fx.bedHighHz >= 1000 && fx.bedHighHz <= 1600 && fx.bedHigh <= -5 && fx.bedHigh >= -8, "bedHighHz " + fx.bedHighHz + ", bedHigh " + fx.bedHigh);
+  check("Afrobeats (v2.36.0): the log drum has a low-pass between 600 Hz and 1.5 kHz", fx.logLP >= 600 && fx.logLP <= 1500, "logLP " + fx.logLP);
+  const everyStyle = Object.keys(T.afrobeats.styles).filter((id) => { const f = RT("afrobeats", id).fx || {}; return f.bassTop !== 35 || !(f.bassDrive > 0) || !(f.presence < 0) || !(f.bassUp > 0) || !(f.bedMid < 0) || !(f.bedHighHz > 0) || !(f.logLP > 0); });
   check("all the Afrobeats styles share the same bass register, drive and presence", everyStyle.length === 0, everyStyle.join(", "));
-  const others = ["amapiano", "afrohouse", "rnb", "trap", "afrolust"].filter((gn) => T[gn] && Object.keys(T[gn].styles).some((id) => { const f = RT(gn, id).fx || {}; return f.width || f.percWidth || f.glue || f.snareVerb || f.bedLow || f.bedHigh || f.bassTop || f.bassDrive || f.presence || f.bassUp || f.bedMid; }));
+  const others = ["amapiano", "afrohouse", "rnb", "trap", "afrolust"].filter((gn) => T[gn] && Object.keys(T[gn].styles).some((id) => { const f = RT(gn, id).fx || {}; return f.width || f.percWidth || f.glue || f.snareVerb || f.bedLow || f.bedHigh || f.bassTop || f.bassDrive || f.presence || f.bassUp || f.bedMid || f.bedHighHz || f.logLP; }));
   check("the other genres have no width or density settings", others.length === 0, others.join(", "));
 }
 

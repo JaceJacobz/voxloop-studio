@@ -287,10 +287,10 @@
 
     // Who is singing and how clean is the take: this decides how gentle or bold the processing should be
     function profileVocal(meas, pitch, audio) {
-        const p = { f0: null, range: "unknown", delivery: "unknown", sustained: null, quality: 1, qualityNotes: [], label: "", voice: null, deliveryFrom: "held notes" };
+        const p = { f0: null, range: "unknown", lowMale: false, delivery: "unknown", sustained: null, quality: 1, qualityNotes: [], label: "", voice: null, deliveryFrom: "held notes" };
         if (pitch && pitch.midi) {
             const v = []; for (let i = 0; i < pitch.midi.length; i++) { const m = pitch.midi[i]; if (!isNaN(m)) v.push(m); }
-            if (v.length > 30) { const med = median(v); p.f0 = 440 * Math.pow(2, (med - 69) / 12); p.range = p.f0 < 150 ? "low" : p.f0 < 235 ? "mid" : "high"; }
+            if (v.length > 30) { const med = median(v); p.f0 = 440 * Math.pow(2, (med - 69) / 12); p.range = p.f0 < 170 ? "low" : p.f0 < 235 ? "mid" : "high"; p.lowMale = p.f0 < 170; }
             const hopSec = pitch.hop / pitch.sr;
             if (pitch.notes && pitch.notes.length) {
                 let voiced = 0, sus = 0;
@@ -307,7 +307,7 @@
                     let vid = VID.describe({ mono: U.mono(audio.ch), sr: audio.sr, midi: pitch.midi, hop: pitch.hop, notes: pitch.notes });
                     if (vid.ok) {
                         vid = VID.applyOverride(vid, audio.override);
-                        p.voice = vid; p.f0 = vid.f0.median; p.range = vid.range;
+                        p.voice = vid; p.f0 = vid.f0.median; p.range = vid.range; p.lowMale = !!vid.lowMale;
                         let del = vid.delivery.label;
                         // an unsure "rapped" must not switch tuning off, and an unsure "sung" must not force full-strength tuning
                         if (!vid.overridden && vid.confidence < 0.5 && del !== "mixed") del = "mixed";
@@ -507,12 +507,16 @@
         const plan = meas.eq;
         if (plan) {
             const by = {}; plan.bands.forEach((b) => { by[b.f] = b.gainDb; });
+            // v2.37.0: a low voice's body lives at 200-800 Hz; the one tone target reads it as too much. Cuts there are limited to 1.5 dB,
+            // and a busy beat around 300 Hz does not carve more out of it (a cover has the original singer in the beat).
+            const lowVoice = !!prof.lowMale;
+            if (lowVoice) [200, 320, 500, 800].forEach((f) => { if (by[f] < -1.5) by[f] = -1.5; });
             const mud = [200, 320, 500].reduce((a, f) => (by[f] < a.g ? { f, g: by[f] } : a), { f: 320, g: 0 });
             let mudG = mud.g, mudF = mud.f;
             // the beat is crowded in the low-mids: carve a little more out of the vocal
             const mudMask = B.bands ? mapc(B.bands[2], -9, -5, 0, 1) : 0;
             let masked = false;
-            if ((mudMask > 0.3 && type !== "main") || mudMask > 0.5) { mudG -= 1.5 * mudMask; masked = true; if (mud.g > -1) mudF = 300; }
+            if (!lowVoice && ((mudMask > 0.3 && type !== "main") || mudMask > 0.5)) { mudG -= 1.5 * mudMask; masked = true; if (mud.g > -1) mudF = 300; }
             if (mudG <= -1) {
                 eqOver.mudG = r05(mudG); eqOver.mudF = mudF;
                 if (mud.g <= -1) { why.push("trims boxiness near " + mud.f + " Hz"); say(false, "A bit boxy around " + mud.f + " Hz."); }

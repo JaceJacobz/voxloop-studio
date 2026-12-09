@@ -204,10 +204,12 @@ const TEMPLATES = {
     },
 
     // Starting volume of each track in dB (0 is loudest). The auto-mix fine-tunes these.
+    // v2.36.0: the keys, pad, pluck, lead and log drum come down, the congas and the rim come up (the same moves as in the balance below; measured
+    // against the four real tracks, README v2.36.0)
     mix: {
-      kick: -9, snare: -10.9, clap: -15.9, rim: -17, hat: -26.4, openhat: -28.4,
-      shaker: -20.6, perc: -19.6, bell: -21.9, bass: 0, logdrum: -7.4,
-      chords: -12.7, pad: -25, pluck: -18.2, lead: -18
+      kick: -9, snare: -10.9, clap: -15.9, rim: -15, hat: -27.4, openhat: -30.4,
+      shaker: -20.6, perc: -17.6, bell: -21.9, bass: 0, logdrum: -14.4,
+      chords: -16.2, pad: -26.5, pluck: -19.7, lead: -23.5
     },
 
     // Target balance: how loud each track's hits should be compared with the kick, in dB.
@@ -216,10 +218,13 @@ const TEMPLATES = {
     // too loud against the low end, so they come down 3-5 dB and the bass comes up.
     // The levels are what the Mix Doctor and the live auto-mix MEASURE (loudest hit of each track against the kick), so the
     // high-pitched tracks (hat, open hat, shaker, bell, congas, clap) have to be low in number to be low in the mix.
+    // v2.36.0 (measured per instrument against the same four tracks): in 1-3 kHz the keys, pad, lead and log drum made about 9 dB more tonal energy
+    // than the real tracks (the drums there 3 dB less), and the log drum alone made over half of the mix's 1-3 kHz. The log drum comes down 7 dB,
+    // the lead 5.5, the keys 3.5, the pad and the pluck 1.5; the congas come up 2 and the rim 2 (and with them the top end, so the hat comes down 1 dB and the open hat 2).
     balance: {
-      kick: 0, snare: -7, clap: -14.5, rim: -15, hat: -24, openhat: -25,
-      shaker: -23, perc: -14, bell: -24, bass: 1.5, logdrum: -3,
-      chords: -12.5, pad: -18.5, pluck: -15.5, lead: -13.5
+      kick: 0, snare: -7, clap: -14.5, rim: -13, hat: -25, openhat: -27,
+      shaker: -23, perc: -12, bell: -24, bass: 1.5, logdrum: -10,
+      chords: -16, pad: -20, pluck: -17, lead: -19
     },
 
     // How each track is "played by a human".

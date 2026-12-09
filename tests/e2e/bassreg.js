@@ -1,4 +1,4 @@
-// The Afrobeats 808 register, bass drive and presence shelf in a real browser (v2.35.0). Needs the app served on :8080 (PORT=... to change).
+// The Afrobeats 808 register, bass drive and presence shelf in a real browser (v2.35.0), and the darker music bed and the log drum's low-pass (v2.36.0). Needs the app served on :8080 (PORT=... to change).
 // What this proves: with the Afrobeats settings every 808 root, in all twelve keys, plays between C1 and B1 (33-62 Hz), where real Afrobeats
 // 808s sit; with another genre's settings the 808 plays where it always did (up to F2); the engine takes the harmonic drive and the presence
 // shelf from the genre and clears them again for another genre; the beat still renders (and a render is not silent). It does NOT judge how it
@@ -75,6 +75,17 @@ const PORT = process.env.PORT || 8080;
   });
   check('the presence shelf is set for Afrobeats and cleared for another genre', N.a.pres !== null && N.a.pres < -1.5 && N.o.pres === 0, JSON.stringify(N));
   check('the bass drive is higher for Afrobeats than for another genre (same sound)', N.a.drive !== null && N.a.drive > N.o.drive + 0.1, JSON.stringify(N));
+
+  // v2.36.0: the music bed's high shelf moves down to 1.3 kHz and the log drum gets a low-pass, for Afrobeats only; another genre gets the old shelf (2.4 kHz) and an open log drum
+  const F = await p.evaluate(() => {
+    const read = () => ({ shelfHz: engine.bedHigh.input.frequency.value, shelfDb: engine.bedHigh.input.gain.value, midDb: engine.bedMid.input.gain.value, logHz: engine.logFilter ? engine.logFilter.input.frequency.value : null });
+    engine.applyFx(resolveTemplate('afrobeats', 'smooth').fx, 100); const a = read();
+    engine.applyFx(resolveTemplate('rnb', Object.keys(TEMPLATES.rnb.styles)[0]).fx, 100); const o = read();
+    return { a, o };
+  });
+  check('Afrobeats: the music bed shelf starts near 1.3 kHz and takes about 6 dB off; the bed dips 4.5 dB at 900 Hz', Math.abs(F.a.shelfHz - 1300) < 5 && F.a.shelfDb < -5 && F.a.shelfDb > -7 && F.a.midDb < -4 && F.a.midDb > -5, JSON.stringify(F.a));
+  check('Afrobeats: the log drum has a low-pass near 900 Hz', F.a.logHz !== null && Math.abs(F.a.logHz - 900) < 5, JSON.stringify(F.a));
+  check('another genre: the shelf is back at 2.4 kHz with no cut, and the log drum is open (20 kHz)', Math.abs(F.o.shelfHz - 2400) < 5 && F.o.shelfDb === 0 && F.o.logHz >= 19000, JSON.stringify(F.o));
 
   // Two engines side by side (the live one and an offline render of another genre) must not share the 808 settings (a first version kept them
   // in the module, and a trap or Afro house render after an Afrobeats one came out 5-6 dB lower in the bass)

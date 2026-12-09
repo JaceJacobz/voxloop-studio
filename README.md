@@ -1675,3 +1675,135 @@ Changed `js/engine.js`, `js/genrefeel.js`, `js/kitdesign.js`, `tests/afrosound.t
 - **Low notes on small speakers.** The 808 now sits at 33-62 Hz, which a phone speaker cannot play; the harmonics (the drive and the octave layer) are what it hears. If the bass sounds thin on your phone, `bassUp` and `bassDrive` are the two numbers to raise.
 - **Fills** made by the Fill step play their 808 with the older, wider range (the offline fill renderer is separate); not changed.
 - **Not changed this round:** the snare backbeat, loudness movement, width, plucks/bell/open-hat presence, the difference between Afropop and Afroswing (about 1.9 dB), other genres.
+
+## v2.36.0 (Afrobeats, round 4: every instrument checked against the four real tracks; the keys, pad, lead and log drum come down and darker, the congas and rim come up)
+
+**Why.** After round 3 you asked for the test again and said every sound the generator makes has to be one the real tracks use, "not just drums". I cannot pick instruments out of a finished mix by ear, so I did what can be measured: (1) each instrument of six saved beats was played **alone** (bass, keys, pad, pluck, lead, bell, log drum, all the drums together) and measured for how much of the mix's energy in each band it makes; (2) the four real tracks and the six beats were each split into a **tonal part** (held notes: bass, keys, guitar, pad, voice) and a **drum part** (short hits) and compared band by band. What it showed:
+- In the 1-3 kHz range our **tonal** part was about 9 dB louder than in the real tracks (median over beats: -20.7 dB against the whole file, real -30.2) and our **drum** part about 3 dB quieter (-23.4 against -20.5). In 400 Hz-1 kHz the same way (tonal 5 dB too loud, drums 4 dB too quiet). 63% of our 1-3 kHz energy was tonal; in the real tracks 8%. The tonal part's share of energy above 1 kHz: ours 10%, real 1%.
+- The sounds behind it, by share of the mix's energy in 1-3 kHz: the **log drum** (a marimba recording) up to 58% in the beat that had one, then the lead, the keys and the pad. The log drum was also the only melodic part with **no filter at all** (it went straight to the master), and its balance target was only 3 dB under the kick, as loud as the bass. In the Smooth beat it alone made a spike at 1.25 kHz that was still 9.5 dB above the real tracks after a first round of cuts (so more before).
+- The number of new notes and hits per bar (5-7 per bar in three bands) was already in line with the real tracks, so the patterns stay as they are; it is the level and brightness of the melodic parts that were off.
+
+**What changed (Afrobeats only; every other genre is untouched and proven so, see Tests).**
+- **Balance targets and starting faders (`TEMPLATES.afrobeats.balance` and `.mix`, `js/templates.js`).** Log drum -3 to -10 dB under the kick, lead -13.5 to -19, keys -12.5 to -16, pad -18.5 to -20, pluck -15.5 to -17; congas -14 to -12, rim -15 to -13 (the real tracks' drum part is stronger in the mids and the congas and rim are what makes it); hat -24 to -25, open hat -25 to -27 (the congas and rim bring their own top end).
+- **A darker music bed (`bedHigh: -6` from `bedHighHz: 1300`, `bedMid: -4.5`, `js/genrefeel.js`, `js/engine.js`).** The high shelf on the harmony bus (keys, guitar, pad, plucks, lead, bell) took 3.5 dB off from 2.4 kHz; now it takes 6 dB off from 1.3 kHz, and the dip around 900 Hz is 4.5 dB (was 3). New field `bedHighHz` (default 2400, so other genres are as they were).
+- **The log drum has a low-pass of its own (`logLP: 900`, new `logFilter` in the engine).** Default 20 kHz (open), so other genres are as they were.
+- **Presence -3** (was -2.2), **air back to 0** (was 1.5).
+- Tried and not kept: `air 0.5` (the top end stayed 1.4 dB above the real tracks), lifting the snare and clap with the congas (the top end went 1.5 dB over).
+
+### Measured
+The same six saved beats as round 3 (two each of Smooth, Afropop and Afroswing, stored once, so the old and the new sound render exactly the same beats), against the four real tracks. Repeating a render of the same beat moves the bands by 0.3 dB or less, so differences above that are real.
+
+| | v2.35.0 sound | v2.36.0 sound | Real tracks |
+|---|---|---|---|
+| Tonal part, 400 Hz-1 kHz (dB re the whole file) | -16.2 | -18.7 | -21.4 |
+| Tonal part, 1-3 kHz | -20.7 | -25.2 | -30.2 |
+| Tonal part, 3-6 kHz | -32.6 | -34.4 | -38.5 |
+| Drum part, 400 Hz-1 kHz | -23.8 | -21.7 | -19.3 |
+| Drum part, 1-3 kHz | -23.4 | -21.6 | -20.5 |
+| Drum part, 3-6 kHz | -25.4 | -24.4 | -23.7 |
+| Tonal share of the 1-3 kHz energy | 63% | 26% | 8% |
+| Share of the tonal energy above 1 kHz | 10% | 6% | 1% |
+| Average gap to the real spectrum (mean of the six beats' spectrum), all bands | 1.30 | **1.05** | 0 |
+| 500 Hz-1 kHz / 1.25-2.5 kHz gap | +1.1 / +1.4 | +0.1 / +0.2 | 0 |
+| 3.1-6.3 kHz / 8-16 kHz gap | -0.3 / -0.1 | +0.5 / +0.6 | 0 |
+| Bass on-time | 0.53 | 0.49 | 0.52 |
+
+Per beat (average gap to the real spectrum): Afropop 22: 2.39 to 1.66; Afropop 23: 1.81 to 1.77; Afroswing 32: 1.33 to 1.28; Afroswing 34: 1.42 to 1.57; Smooth 12: 2.52 to 1.98; Smooth 13: 1.57 to 1.69. **Four beats got closer, two (Afroswing 34 and Smooth 13) slightly further**: their keys, pad and lead were already quieter, so the cut takes them 0.7-1.7 dB below the real tracks at 500 Hz-2.5 kHz. The tonal part is still above the real tracks (3.7 dB at 1-3 kHz at the median) because I did not go all the way: the drum part in 400 Hz-1 kHz is still 2.4 dB short, and a bigger cut would leave a hole there.
+The new beats are 1-2.6 LUFS **quieter** on their own (the melody is quieter); the before/after clips in the delivery are matched in loudness.
+
+### Which instruments are in the real tracks
+**Not established.** What the measurements can say: the real tracks' tonal energy lives almost entirely below 1 kHz (bass, low keys or guitar body, voice), and their drums are strong in the mids. What they cannot say is whether a log drum, a marimba, a kalimba, a harmonium or a whistle is in them. The Afrobeats styles still pick the same instruments as before (`js/templates-afro.js`: keys rhodes, guitar, dark keys, wurli, stab; pad warm, airy, strings; lead glass, vibes, kalimba, flute, whistle; pluck afro guitar, nylon, kalimba, bell pluck, kora, marimba; log drum classic). Those that are bright, metallic or that Afrobeats rarely has are the ones to remove if the real tracks do not have them; that needs your ears (see the questions in the delivery).
+
+### Tests
+- `tests/afrosound.test.js` (**82 checks**, Node): the new balance order, the shelf frequency and cut, the log-drum low-pass; on **no** other genre.
+- `tests/e2e/bassreg.js` (**17 checks** in Chromium, real app): with Afrobeats the shelf sits at 1.3 kHz with -6 dB, the bed dips 4.5 dB at 900 Hz and the log drum low-pass is at 900 Hz; with another genre the shelf is back at 2.4 kHz with no cut and the log drum is open; plus the 14 checks of round 3.
+- Whole unit suite: all 38 unit-test files pass. Browser checks `genrefit`, `keyask`, `fillpipe` and `bassreg` pass.
+- `tests/mixdrift.js`: the Afrobeats log drum moved as intended (-11.8 and -2.3 dB in two runs; it is not one of the checked main tracks); the other main tracks of Afrobeats stay within their limits. It **still fails on Amapiano, Afro house and Trap bass**, exactly as the delivered v2.35.0 does: I ran the bass of Trap and Afro house on 8 random beats on both builds (medians: Trap -3.7 old, -3.6 new; Afro house -0.5 old, -0.7 new), so this is not from this round. The baselines are not touched.
+
+### Files
+Changed `js/engine.js`, `js/genrefeel.js`, `js/templates.js`, `tests/afrosound.test.js`, `tests/e2e/bassreg.js`, `README.md`, `sw.js`. Globals: none added.
+
+### Honest limits
+- **I cannot hear.** Measured, not listened to; the before and after of three beats are in the delivery.
+- **Two of the four real tracks have a singer, one is mono.** The singer's notes count as "tonal" in the real tracks, so the real tonal levels above include voice; our beats have none. That means the real instruments are, if anything, even quieter than the numbers say, and it is part of why I stopped short of the real values.
+- **The split into tonal and drum parts is an estimate** (it separates by shape in time and frequency, and a held hat or a short note can land on the wrong side).
+- **The beat maker does not give the same beat twice from the same seed**, so only stored beats are compared. Six beats are a small sample.
+- **Only the three default Afrobeats styles were measured;** the other five get the same settings without having been measured.
+- **Not changed:** the instrument picks, the patterns, fills' 808 range, the snare backbeat, width, Afropop against Afroswing (still about 1.9 dB apart), other genres.
+
+## v2.37.1 (Voice depth is off by default; the choice now sits under the finished mix, where each version can be heard and downloaded)
+
+**Why.** After v2.37.0 the baritone compared the clips: the "before" (v2.36.0) sounded good, and the "after" sounded "like I was talking" instead of singing. v2.37.0 had turned Voice depth on by itself for every low male voice (the resonances moved down 1 semitone), and on his second take it had also removed the octave-up ghost layer. Both make a voice darker and plainer, which can read as speech. I had measured the result but cannot hear it, and my premise ("thin and young") was a guess from his first clips. He also said he cannot tell whether he needs the deeper sound at all, so it should be a choice made after hearing the finished mix.
+
+**What changed.**
+- **Nothing is applied by itself.** `MixBrain.depth` gives 0 semitones for no mode, "off" and the old "auto" (older saved settings). The first mix never moves the resonances.
+- **The pre-mix Voice depth select is gone.** The choice is under the finished mix (`#mix-depth-pick`, shown by `js/mixui.js`): **As mixed**, **A touch deeper** (1 semitone), **Deeper** (1.5), **Much deeper** (2.5). The pitch never moves.
+- **Each choice is a full, separate version.** Clicking one mixes again with the same settings (including the same fill decision) and only the depth changed (`window.VLMixDepth.choose` in `js/script.js`). Versions stay in memory: switching back to one already made is instant and gives the very same audio. "As mixed" is always kept, plus the two newest others (a phone's memory). Mixing again from the top starts a fresh set.
+- **The player and the download follow the choice.** The file name says which version it is (`voxloop-master-24bit-deeper.wav`, or "My song - much deeper.wav" when you typed a name), so two downloads never overwrite each other. The buttons lock while a version is mixing, and a failed version leaves the mix above unchanged with a plain message.
+- **A low voice is told where it is.** Autopilot's mix notes say: "Your voice is low. If it sounds light or thin to you, try Voice depth under your mix: it makes a deeper version you can play and download next to this one."
+- **Not changed (waiting for his fresh ears):** the other v2.37.0 changes stay: heard-as-baritone register, the tone rules that keep a low voice's body, the lower low cut, and no octave-up ghost on a low voice in Auto, Subtle and Natural. If his ears say the ghost layer is part of what made the "before" sound sung, that is the next thing to put back for take 2.
+
+**Also checked (no change needed).** He had picked C# Major (from BandLab) on his run. I re-ran both takes through the old and the new version with C# Major picked, and compared them with the F minor (Voxloop's guess) runs. Take 1 is heard as rapped, so it is never tuned in either key. Take 2 tunes the same 20 notes in the same way in both keys: the tuned voice is identical sample for sample, because F minor and C# major differ only by G against F# and he sings almost none (about 0% and 2% of his tuned notes). The final mixes differ by about -62 dB, far too quiet to hear. His singing sits about as badly in C# major as in F minor (about half his notes fall outside either).
+
+### Tests
+- `tests/lowvoice.test.js` (now 28 checks): the depth rules (nothing by itself; touch 1, deeper 1.5, much deeper 2.5; plain notes; unknown mode does nothing).
+- `tests/e2e/lowvoice.js` (rewritten, 22 checks): a synthetic baritone through the real Autopilot; no depth change in the first mix; the old select is gone; the picker has its four choices; Deeper is a different sound of the same length with the right report line and file name; switching back is instant and gives the identical first mix; Much deeper works and at most the first mix plus two others are kept; mixing again starts over; no page errors.
+- Unit suite: all files pass (`tests/latency.test.js` failed once under heavy load and passed three times alone; `js/latency.js` is unchanged since v2.36.0). e2e lowvoice, keyask, sizzlepipe, noisypipe, bassreg and producer-auto all pass.
+
+### Files
+`js/mixbrain.js`, `js/automix-vl.js`, `js/script.js`, `js/mixui.js`, `js/autopilot.js`, `index.html`, `css/style.css`, `tests/lowvoice.test.js`, `tests/e2e/lowvoice.js`, `sw.js`.
+
+### Honest limits
+- **I cannot hear.** The picker only gives you the choice; whether a deeper version sounds better is for your ears.
+- **Each new version takes a full mix** (about as long as the first one), because the voice is mixed in with everything else. It is not a quick toggle the first time.
+- **Still open:** take 1 is heard as "rapped" though it is sung, so it gets no tuning; the ghost layer for low voices is still off in Auto (see above).
+
+## v2.37.0 (low voices: a baritone no longer comes out thin and young; a "Voice depth" control; the tone rules keep a low voice's body)
+
+**Why.** A baritone covering a song said his voice came out "thin and young". He sent his raw takes (two phone recordings) and the cover beat (the original singer is in it). I ran the takes through the real Autopilot in a headless browser, step by step, and measured every stage. What I found:
+- Voxloop called a baritone at 152 Hz **"tenor / low alto"** (the line between baritone and tenor sat at 150 Hz), so it handled a low male voice like a light one.
+- The automatic EQ has **one tone target for every voice** ("leaner low-mids"), never adds body, and read this voice's strongest area (400-500 Hz) as too much: it cut 500 Hz by 3.2 dB and the multiband clean-up took up to 5.5 dB out of the low-mids. When the beat is busy around 300 Hz it cuts harder still, and a cover beat has the original singer in it.
+- The **low cut sat at 98 Hz**, right under his lowest notes (about 125 Hz); a 12 dB/octave cut there takes 1.4 dB off those notes' fundamental.
+- On the second take (heard as mixed singing and rapping) the **Resonance** step added an airy **octave-up ghost layer** 18.8 dB under the voice. That shimmer is the classic "young, light" sound, and it is the wrong choice for a low voice.
+- His recording itself is bright: formants F3 near 2750 Hz and F4 near 3900-4080 Hz, sibilance near 8.1-8.6 kHz, 8-14 kHz only 21 dB under the body of the voice. That points to a lighter-sounding source (indicative only: see "Honest limits").
+- **Not the cause:** the takes are raw (no tuning on them), and the pitch tuner and the clean step do not change the sound of the voice (the clean step only moves syllables and the level). On his takes Voxloop did not make the body much thinner (200-500 Hz about -0.8 dB against the whole voice); it simply did nothing to counter it, and it added the shimmer.
+
+**What changed.**
+- **Register and the low-male flag (`js/voiceid.js`, `js/fxbrain.js`).** Under 165 Hz is a baritone (was 150), under 105 Hz a bass; under **170 Hz the voice is a "low male voice"** (`lowMale`), and `range` is "low" there. A person's own "low voice" setting in the Voice control also sets it ("mid" / "high" clear it).
+- **Tone rules for low voices (`js/studio.js` `planEq`, `multibandClean`; `js/fxbrain.js`; `js/mixbrain.js`).** Below 500 Hz a low voice loses at most 1.5 dB and may be given up to 2 dB of body (other voices: never given body, exactly as before). The multiband low-mid clean-up is limited to 2.5 dB (was 5.5) and starts later. The brain's own EQ chain limits cuts at 200-800 Hz to 1.5 dB and no longer carves more out of a low voice where the beat is dense around 300 Hz.
+- **Low cut (`js/automix-vl.js`).** For a low voice the cut is 0.62 x the lowest note (98 Hz became 77 Hz on his takes), never below 60 Hz; other voices are as before.
+- **No octave-up ghost on a low voice (`js/resonance.js`).** Auto, Subtle and Natural give a low voice no octave-up layer (the double and the echo stay); Bold still does what was asked.
+- **Voice depth (`js/studio.js` `formantShift`, `js/mixbrain.js` `depth`, a new control in the Mix options).** Moves the voice's resonances (formants) **down without moving its pitch**: each short frame keeps its own harmonics and phases and only gets a smooth gain curve (the cepstrally smoothed spectral envelope moved down, divided by the envelope as it is). Frames that are mostly hiss are left alone, so "s" sounds stay crisp; silence stays silence; the level of the take is kept. **Auto** gives every low voice 1 semitone and everybody else nothing; **Off**; **Deeper** (1.5 st); **Much deeper** (2.5 st). It runs inside the vocal polish before the EQ looks at the voice, and the tone guard then compares against the voice as it is now, not the raw take's top end.
+- The report says what happened in plain words: the voice is heard as a baritone, "Low voice: kept its body ...", and "Voice depth: this is a low voice (about 153 Hz), so its resonances were moved down 1 semitone ...".
+
+### Measured on his takes
+Long-term spectrum of the singing frames, same take, level-matched (body = 100-400 Hz, presence = 1-4 kHz; a higher number means a fuller, less thin balance):
+
+| | Raw take | Voxloop v2.36.0 | Voxloop v2.37.0 |
+|---|---|---|---|
+| Body minus presence | +4.1 dB | +3.8 dB | **+5.8 dB** |
+| Low cut | | 98 Hz | 77 Hz |
+| EQ at 500 Hz | | -3.2 dB | -0.8 dB |
+| Multiband low-mid clean-up | | up to 5.5 dB | up to 2.5 dB |
+| Octave-up ghost on the second take | | yes (18.8 dB under) | none |
+| Pitch | | | unchanged (+0.03 Hz on the take) |
+
+On his take, 1 semitone of Voice depth gives about +1 dB more 125-200 Hz and about 2.5 dB less at 3-4 kHz; 1.5 semitones about +1.4 dB and -2.6 dB. No new roughness: the harmonics-to-noise reading went from 0.94 to 0.95. On a synthetic voice with a known throat change (a vocal tract 1 semitone longer) the shifted take lands at 0.95 dB RMS from the real longer-throat voice, against 2.08 dB for the unshifted take.
+
+Before and after clips of his cover (level-matched, left channel only) are in `ab_voice/`.
+
+### Tests
+- `tests/lowvoice.test.js` (new, 27 checks): register and the low-male flag (including the person's own setting); the tone plan for low and other voices; the multiband limit; Resonance on low and other voices (Bold still octave); the formant shifter (closer to the true voice, pitch within 3 cents, level kept, a bigger setting moves further, hiss and silence untouched, mono-as-stereo, 0 semitones does nothing); one plain depth line; the depth decision (Auto / Off / Deeper / Much deeper); the brain's chain EQ over a busy beat.
+- `tests/e2e/lowvoice.js` (new, 10 checks): a synthetic baritone through the real Autopilot twice (Auto, then Voice depth Off): heard as a baritone, low cut under the lowest note, the low-voice line, the depth line, no octave-up ghost, no page errors.
+- `tests/e2e/make-assets.js`: a `sung_baritone` scenario.
+- All 38 existing unit test files and the e2e files bassreg, keyask, sizzlepipe, noisypipe and producer-auto still pass. `tests/mixdrift.js` keeps its earlier, unrelated failures (Amapiano, Afro house, Trap bass); baselines untouched.
+
+### Files
+`js/voiceid.js`, `js/fxbrain.js`, `js/studio.js`, `js/mixbrain.js`, `js/resonance.js`, `js/automix-vl.js`, `js/script.js`, `index.html` (the Voice depth select), `tests/lowvoice.test.js`, `tests/e2e/lowvoice.js`, `tests/e2e/make-assets.js`, `sw.js`.
+
+### Honest limits
+- **I cannot hear.** Everything above is measured; whether the voice now sounds fuller is for your ears. If it is still too light, set Voice depth to Deeper or Much deeper; if it sounds too big or unnatural, set it to Off.
+- **Auto does not guess the size of a voice.** A voice's size cannot be read reliably from one recording (the same throat read 1.03-1.21 depending on the pitch sung; see `js/voiceid.js`), so Auto gives every low male voice the same small amount and anything else is exactly what you pick. His recording's formants read 1-2.5 semitones high, but that is indicative, not a verdict.
+- **A thin recording stays thin.** A phone mic held far away, a bright recording app or singing high in your range all make a voice light before Voxloop sees it. Closer to the mic (about a hand's width) adds body (proximity effect); that is the first thing to try.
+- **Observations, not changed:** the first take is heard as "rapped" (66-76% sure) though it is sung over the cover, so no tuning or Resonance is applied to it; his notes sit about 5 semitones under the original singer (median 155 Hz against about 208 Hz) while the beat is read as F minor at only 50% sure, and only 48-63% of his notes fit F minor. Singing a fourth under the original against an unchanged beat will sound off-key whatever the EQ does. The key question card (v2.34.0) is the place for that; a "move the beat down to your range" option is not built.
+- Female and high voices: untouched by every rule here.

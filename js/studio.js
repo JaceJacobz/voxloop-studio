@@ -875,6 +875,86 @@ function createStudioEngine() {
     }
 
     // ---------------------------------------------------------
+    // 2c. Voice depth (v2.37.0): move the voice's resonances (formants) DOWN without moving its pitch.
+    // A short vocal tract (a light, young voice) puts its resonances higher; a long one (a full, deep voice) puts them lower. The pitch is
+    // where the harmonics sit, and that stays exactly where it is: each short frame keeps its own harmonics and phases and only gets a
+    // smooth gain curve = (the spectral envelope moved down by the ratio) / (the envelope as it is). The envelope is the cepstrally
+    // smoothed spectrum, so the curve cannot follow single harmonics. Frames that are mostly hiss (an "s", a breath) are left alone,
+    // so sibilants stay crisp instead of going dull. Plain frames in, plain frames out: no pitch tracking is needed.
+    // ---------------------------------------------------------
+    function* formantShiftSteps(channels, sr, semis, options) {
+        const o = Object.assign({ maxGainDb: 10, f0: 160 }, options || {});
+        const down = Math.abs(semis || 0);
+        if (!(down > 0.05) || !channels || !channels[0] || channels[0].length < 4096) return { channels, applied: false, semis: 0, ratio: 1 };
+        const r = Math.pow(2, -down / 12);                                     // < 1: every resonance moves to r times its place
+        const N = sr > 30000 ? 2048 : 1024, half = N / 2, hop = N / 4;
+        const win = new Float64Array(N);
+        for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+        const Lq = clamp(Math.round(0.45 * sr / clamp(o.f0, 70, 300)), 40, 150);   // cepstral cut-off: shorter than one pitch period
+        const tap = new Float64Array(N);
+        for (let n = 0; n < N; n++) { const q = Math.min(n, N - n); tap[n] = q <= Lq * 0.8 ? 1 : q >= Lq ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * (q - Lq * 0.8) / (Lq * 0.2)); }
+        const maxG = Math.log(Math.pow(10, o.maxGainDb / 20));
+        const kLow = Math.round(1500 * N / sr), kHigh = Math.min(half, Math.round(8000 * N / sr));
+        const re = new Float64Array(N), im = new Float64Array(N), cr = new Float64Array(N), ci = new Float64Array(N);
+        const logE = new Float64Array(half + 1), gain = new Float64Array(half + 1);
+        // two channels that are the same signal (a mono take saved as stereo) are processed once
+        const same = channels.length > 1 && channels.every((c) => c.length === channels[0].length) && (() => { const a = channels[0], b = channels[1]; for (let i = 0; i < a.length; i += 97) if (a[i] !== b[i]) return false; return true; })();
+        const todo = same ? [channels[0]] : channels;
+        const results = [];
+        let frameCount = 0, gainSq = 0, gainN = 0;
+        for (const x of todo) {
+            const n = x.length, pad = N - hop;
+            const out = new Float64Array(n + 2 * pad + N);
+            let inE = 0; for (let i = 0; i < n; i++) inE += x[i] * x[i];
+            for (let start = -pad; start < n; start += hop) {
+                let any = 0;
+                for (let i = 0; i < N; i++) { const j = start + i; const v = j >= 0 && j < n ? x[j] : 0; re[i] = v * win[i]; im[i] = 0; any += re[i] * re[i]; }
+                if (any < 1e-10) continue;                                           // silence stays silence
+                fft(re, im);
+                let lowE = 0, totE = 0;
+                for (let k = 1; k <= kHigh; k++) { const e = re[k] * re[k] + im[k] * im[k]; totE += e; if (k <= kLow) lowE += e; }
+                const voiced = clamp((lowE / Math.max(1e-20, totE) - 0.6) / 0.25, 0, 1);
+                if (voiced <= 0.01) {                                                // a hiss frame: put it back as it was
+                    for (let k = 0; k < N; k++) im[k] = -im[k];
+                    fft(re, im);
+                    for (let i = 0; i < N; i++) { const j = start + i + pad; out[j] += (re[i] / N) * win[i]; }
+                    continue;
+                }
+                // keep the analysis spectrum: the cepstrum is made from a copy
+                const sre = Float64Array.from(re), sim = Float64Array.from(im);
+                for (let k = 0; k <= half; k++) { const l = 0.5 * Math.log(sre[k] * sre[k] + sim[k] * sim[k] + 1e-12); cr[k] = l; ci[k] = 0; if (k > 0 && k < half) { cr[N - k] = l; ci[N - k] = 0; } }
+                fft(cr, ci);                                                         // = N * cepstrum (real and symmetric)
+                for (let q = 0; q < N; q++) { cr[q] *= tap[q]; ci[q] = 0; }
+                fft(cr, ci);                                                         // = N * smoothed log spectrum
+                for (let k = 0; k <= half; k++) logE[k] = cr[k] / N;
+                // the envelope moved down: E'(f) = E(f / r)
+                for (let k = 0; k <= half; k++) {
+                    const src = k / r, k0 = Math.floor(src), fr = src - k0;
+                    const a = logE[Math.min(half, k0)], b = logE[Math.min(half, k0 + 1)];
+                    gain[k] = clamp((a + (b - a) * fr - logE[k]) * voiced, -maxG, maxG);
+                    gainSq += gain[k] * gain[k]; gainN++;
+                }
+                frameCount++;
+                for (let k = 0; k <= half; k++) { const g = Math.exp(gain[k]); sre[k] *= g; sim[k] *= g; if (k > 0 && k < half) { sre[N - k] *= g; sim[N - k] *= g; } }
+                for (let k = 0; k < N; k++) sim[k] = -sim[k];
+                fft(sre, sim);
+                for (let i = 0; i < N; i++) { const j = start + i + pad; out[j] += (sre[i] / N) * win[i]; }
+                if ((frameCount & 255) === 0) yield;
+            }
+            // Hann x Hann at a quarter-frame hop adds up to 1.5
+            const y = new Float32Array(n); let outE = 0;
+            for (let i = 0; i < n; i++) { const v = out[i + pad] / 1.5; y[i] = v; outE += v * v; }
+            const comp = inE > 0 && outE > 0 ? clamp(Math.sqrt(inE / outE), 0.7, 1.4) : 1;   // the level of the take stays what it was
+            if (Math.abs(comp - 1) > 0.01) for (let i = 0; i < n; i++) y[i] *= comp;
+            results.push(y);
+            yield;
+        }
+        const outCh = same ? channels.map(() => results[0]) : results;
+        return { channels: outCh, applied: frameCount > 0, semis: -down, ratio: r, frames: frameCount, rmsGainDb: gainN ? 20 * Math.log10(Math.exp(Math.sqrt(gainSq / gainN))) : 0 };
+    }
+    function formantShift(channels, sr, semis, options) { const g = formantShiftSteps(channels, sr, semis, options); let r; while (!(r = g.next()).done); return r.value; }
+
+    // ---------------------------------------------------------
     // 3. Auto-EQ: compare with a healthy vocal curve
     // ---------------------------------------------------------
 
@@ -1001,10 +1081,13 @@ function createStudioEngine() {
             let g = wanted(around(b.f));
             // Presence is a gentle lift, not a fixed +2 on top of correction
             if (b.f === 3200) g += Math.min(o.presenceDb, maxPresence) * 0.85 * topScale;
-            if (b.f <= 500 && g > 0) g = 0;                                   // never ADD low-mid body
-            if (b.f <= 500 && g < 0) g *= 1.15;
+            if (b.f <= 500 && g > 0 && !o.lowVoice) g = 0;                    // never ADD low-mid body (a low voice may be given some, below)
+            if (b.f <= 500 && g < 0) g *= o.lowVoice ? 0.5 : 1.15;
             let floor = EQ_LIMITS.cut;
             let ceil = EQ_LIMITS.boost;
+            // v2.37.0, low voices: the one tone target is built for a general voice ("leaner low-mids"), so a baritone's own body (its strongest
+            // area is 200-500 Hz) read as too much and was cut. A low voice may lose at most 1.5 dB there and may be given up to 2 dB of body.
+            if (o.lowVoice && b.f <= 500) { floor = -1.5; ceil = 2.0; }
             if (b.f >= 5000) {
                 floor = EQ_LIMITS.harshCut;
                 ceil = maxHigh;
@@ -1679,8 +1762,16 @@ function createStudioEngine() {
         let ch = highPass(channels, sr, o.highPassHz);
         report.push(`Cleaned rumble below ${Math.round(o.highPassHz)} Hz.`);
 
+        // v2.37.0: voice depth. The voice's resonances move down (pitch untouched) BEFORE the EQ looks at it, so the EQ judges the voice as it will sound.
+        let depth = null;
+        if (o.depthSemis > 0.05) {
+            depth = formantShift(ch, sr, o.depthSemis, { f0: o.f0 || 160 });
+            if (depth.applied) { ch = depth.channels; report.push(`Voice depth: moved the voice's resonances down ${o.depthSemis.toFixed(1)} semitone${o.depthSemis === 1 ? "" : "s"} (the pitch stays where it is), which makes a voice sound fuller and older.`); }
+        }
+
         if (o.multiband !== false) {
-            const mb = multibandClean(ch, sr, o.multibandOpts || undefined);
+            const mbo = o.lowVoice ? Object.assign({ maxCutDb: 2.5, threshDb: 6 }, o.multibandOpts || {}) : (o.multibandOpts || undefined);
+            const mb = multibandClean(ch, sr, mbo);
             ch = mb.channels;
             report.push(mb.applied
                 ? `Cleared low-mid mud (multiband) by up to ${mb.maxCutDb} dB — only where it was clouding the voice.`
@@ -1709,8 +1800,10 @@ function createStudioEngine() {
         let eqOpts = Object.assign({
             presenceDb: 0.9,
             airDb: 0.85,
-            quietTake: !!o.quietTake
+            quietTake: !!o.quietTake,
+            lowVoice: !!o.lowVoice
         }, o.eq || {});
+        if (o.lowVoice) eqOpts.lowVoice = true;
         if (o.quietTake) {
             eqOpts.presenceDb = Math.min(eqOpts.presenceDb != null ? eqOpts.presenceDb : 0.9, 0.75);
             eqOpts.airDb = Math.min(eqOpts.airDb != null ? eqOpts.airDb : 0.85, 0.55);
@@ -1822,7 +1915,7 @@ function createStudioEngine() {
                     : `Checked the gaps between phrases: already tight.`));
         }
 
-        return { channels: ch, deEss: de, eq, strain, resonance, calm, sizzle, report };
+        return { channels: ch, deEss: de, eq, strain, resonance, calm, sizzle, depth, report };
     }
 
     function finishVocal(channels, options) {
@@ -2546,7 +2639,7 @@ function createStudioEngine() {
 
     return {
         fft, design, biquadMagDb, runBiquad, runCascade,
-        highPass, deEss, calmVoice, measureTop, restoreTop, calmMixTop, calmSizzle, sizzleReading, deStrain, deResonate, tidyLowEnd, bandSpectrum, bandSpectrumSteps, planEq, applyEq, saturate,
+        highPass, formantShift, formantShiftSteps, deEss, calmVoice, measureTop, restoreTop, calmMixTop, calmSizzle, sizzleReading, deStrain, deResonate, tidyLowEnd, bandSpectrum, bandSpectrumSteps, planEq, applyEq, saturate,
         prepareVocal, finishVocal,
         makeReverbIR, makeEcho, duckCurve, applyDuck, levelBelowVocal,
         glue, limiter, truePeakDb, master,

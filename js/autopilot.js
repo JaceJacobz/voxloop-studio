@@ -473,6 +473,9 @@
         // what the mix and master actually did (the same lines the report shows)
         const lines = ((S.mixReport && S.mixReport.lines) || []).slice();
         if (lines.length) note("mix", lines);
+        // v2.37.1: Voice depth is never applied by itself; a low voice is told where to find it
+        const V = A.prof && A.prof.voice;
+        if (V && V.lowMale) note("mix", "Your voice is low. If it sounds light or thin to you, try Voice depth under your mix: it makes a deeper version you can play and download next to this one.");
     }
 
     // ------------------------------------------------------------------ run

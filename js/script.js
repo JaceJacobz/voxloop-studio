@@ -2271,6 +2271,68 @@ function showVocalTempo() {
     const autoMixStatus = document.getElementById("automix-status");
     const mixAudioPlayer = document.getElementById("mix-audio-player");
 
+    // Shows a finished mix in the player and the download (mixui.js builds the 16/24-bit file and the fair before/after from state.mixBuffer).
+    function showMix(mixedBuffer) {
+        if (!mixAudioPlayer || !mixedBuffer) return;
+        const wavBlob = audioBufferToWavBlob(mixedBuffer);
+        // Free the previous mix before showing a new one.
+        if (mixAudioPlayer.dataset.url) URL.revokeObjectURL(mixAudioPlayer.dataset.url);
+        const mixUrl = URL.createObjectURL(wavBlob);
+        mixAudioPlayer.dataset.url = mixUrl;
+        mixAudioPlayer.src = mixUrl;
+
+        const mixDownload = document.getElementById("mix-download");
+        if (mixDownload) {
+            mixDownload.href = mixUrl;
+            mixDownload.classList.remove("hidden");
+        }
+
+        window.VLState.mixBuffer = mixedBuffer;
+        window.VLState.mixDepthMode = depthSet.current;
+        window.dispatchEvent(new Event("vl-mix-ready"));
+    }
+
+    // Voice depth versions of the finished mix (v2.37.1). The first mix has no depth change ("off"); under it the person can ask for the same
+    // mix with the voice's resonances moved down. Each version is mixed again with the SAME settings (only the depth differs), kept in memory
+    // so they can be switched between and downloaded. "off" is always kept; at most two others are kept (the newest) to spare a phone's memory.
+    const depthSet = { opts: null, fillGate: false, versions: {}, current: "off", busy: false };
+    const DEPTH_LABEL = { off: "As mixed", touch: "A touch deeper", little: "Deeper", much: "Much deeper" };
+    window.VLMixDepth = {
+        labels: DEPTH_LABEL,
+        state() { return { available: !!depthSet.opts, current: depthSet.current, made: Object.keys(depthSet.versions), busy: depthSet.busy }; },
+        async choose(mode) {
+            const S = window.VLState;
+            if (!depthSet.opts || depthSet.busy || !DEPTH_LABEL[mode]) return { ok: false };
+            if (mode === depthSet.current) return { ok: true, same: true };
+            const kept = depthSet.versions[mode];
+            if (kept) {                                   // already made: switch, nothing to render
+                depthSet.current = mode; S.mixReport = kept.report; showMix(kept.buffer);
+                return { ok: true, cached: true };
+            }
+            depthSet.busy = true; autoMixButton.disabled = true;
+            window.dispatchEvent(new CustomEvent("vl-mix-depth-busy", { detail: { mode } }));
+            const before = depthSet.versions[depthSet.current];
+            try {
+                if (typeof stopLivePreview === "function") stopLivePreview();
+                S.autopilotFillGate = depthSet.fillGate;  // same fill decision as the first mix
+                const buffer = await window.VLAutomix.process(S, Object.assign({}, depthSet.opts, { depth: mode }));
+                const made = { buffer, report: S.mixReport };
+                depthSet.versions[mode] = made;
+                const others = Object.keys(depthSet.versions).filter((k) => k !== "off" && k !== mode);
+                while (others.length > 1) delete depthSet.versions[others.shift()];
+                depthSet.current = mode; showMix(buffer);
+                return { ok: true, made: true };
+            } catch (error) {
+                console.error("Voice depth version failed:", error);
+                if (before) S.mixReport = before.report;
+                return { ok: false, error: (error && error.message) ? error.message : String(error || "unknown error") };
+            } finally {
+                S.autopilotFillGate = false; depthSet.busy = false; autoMixButton.disabled = false;
+                window.dispatchEvent(new CustomEvent("vl-mix-depth-busy", { detail: { mode: null } }));
+            }
+        }
+    };
+
     if (autoMixButton) {
         autoMixButton.addEventListener("click", async () => {
             if (!vocalBuffer || !beatBuffer) {
@@ -2322,7 +2384,7 @@ function showVocalTempo() {
                 if (!window.VLState.vocalBuffer || !window.VLState.beatBuffer) {
                     throw new Error("Vocal or beat buffer missing from state.");
                 }
-                const mixedBuffer = await window.VLAutomix.process(window.VLState, {
+                const mixOpts = {
                     beatEnhance,
                     style,
                     polishLevel,
@@ -2330,30 +2392,19 @@ function showVocalTempo() {
                     fillInstruments,
                     harshness,
                     resonance,
-                    ambience
-                });
+                    ambience,
+                    depth: "off"
+                };
+                const mixedBuffer = await window.VLAutomix.process(window.VLState, mixOpts);
 
                 if (autoMixStatus) autoMixStatus.textContent = "Automix complete!";
-                
-                if (mixAudioPlayer && mixedBuffer) {
-                    const wavBlob = audioBufferToWavBlob(mixedBuffer);
 
-                    // Free the previous mix before making a new one.
-                    if (mixAudioPlayer.dataset.url) URL.revokeObjectURL(mixAudioPlayer.dataset.url);
-                    const mixUrl = URL.createObjectURL(wavBlob);
-                    mixAudioPlayer.dataset.url = mixUrl;
-                    mixAudioPlayer.src = mixUrl;
-
-                    const mixDownload = document.getElementById("mix-download");
-                    if (mixDownload) {
-                        mixDownload.href = mixUrl;
-                        mixDownload.classList.remove("hidden");
-                    }
-
-                    // mixui.js builds the 16/24-bit download and the fair before/after from this.
-                    window.VLState.mixBuffer = mixedBuffer;
-                    window.dispatchEvent(new Event("vl-mix-ready"));
-                }
+                // A new full mix starts a new set of voice-depth versions: this one is "As mixed".
+                depthSet.opts = mixOpts;
+                depthSet.fillGate = !!window.VLState.autopilotFillGate;
+                depthSet.versions = { off: { buffer: mixedBuffer, report: window.VLState.mixReport } };
+                depthSet.current = "off";
+                showMix(mixedBuffer);
 
             } catch (error) {
                 console.error("Automix failed:", error);

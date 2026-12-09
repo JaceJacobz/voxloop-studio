@@ -51,7 +51,7 @@ function take(hissRelDb) {
     let st = {}, t0 = Date.now();
     for (let i = 0; i < 1500; i++) {
       st = await p.evaluate(() => ({ s: VLAutopilot.state.state, e: VLAutopilot.state.error }));
-      await p.evaluate(() => { const d = document.getElementById('ap-deck'); if (!d || d.hidden) return; const bt = d.querySelector('.apd-card.is-in [data-id="ok"], .apd-card.is-in [data-id="go"], .apd-card.is-in [data-id="auto"], .apd-card.is-in [data-id="continue"], .apd-card.is-in .apd-primary'); if (bt) bt.click(); });
+      await p.evaluate(() => { const d = document.getElementById('ap-deck'); if (!d || d.hidden) return; const bt = d.querySelector('.apd-card.is-in [data-id="ok"], .apd-card.is-in [data-id="go"], .apd-card.is-in [data-id="guess"], .apd-card.is-in [data-id="auto"], .apd-card.is-in [data-id="continue"], .apd-card.is-in .apd-primary'); if (bt) bt.click(); });
       if (st.s === 'done' || st.s === 'error' || st.s === 'cancelled') break; await p.waitForTimeout(400);
     }
     const R = await p.evaluate(() => ({ lines: (VLState.mixReport && VLState.mixReport.lines) || [], siz: window.__siz, mix: !!VLState.mixBuffer }));

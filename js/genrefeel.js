@@ -54,7 +54,7 @@
 
   // Air: a gentle high shelf on the master (dB at 9 kHz, engine.js). R&B and Afro-Lust measure very dark (under 1% of the
   // energy above 6 kHz, the others 2-4%), and the R&B guides ask for air around 10 kHz.
-  const AIR = { afrobeats: 1.5, rnb: 3, trap: 1, afrolust: 3.5 };      // afrobeats was +1 (v2.30.0: 0; the dark top comes from the balance below, which the live mix and the Mix Doctor agree on)
+  const AIR = { afrobeats: 0, rnb: 3, trap: 1, afrolust: 3.5 };      // afrobeats was +1 (v2.30.0: 0; v2.35.0: 1.5; v2.36.0: 0 again, the congas and rim come up and bring their own top end; the dark top comes from the balance below, which the live mix and the Mix Doctor agree on)
   Object.keys(AIR).forEach(g => {
     if (typeof TEMPLATES === "undefined" || !TEMPLATES[g]) return;
     Object.keys(TEMPLATES[g].styles).forEach(id => {
@@ -69,7 +69,11 @@
   // v2.35.0 (round 3, measured on the same six beats before and after against the four real tracks): bassTop 35 = the 808 sits at C1-B1 (33-62 Hz;
   // it sat at 49-87 Hz), bassDrive = more 3rd harmonic of the 808 (100-185 Hz), bassUp = a second 808 an octave up at half level (70-110 Hz),
   // bedMid = the keys and guitars dip 3 dB around 900 Hz, presence = the whole mix takes 2.2 dB off 1.8 kHz and up, and air +1.5 (AIR, above).
-  const WIDTH = { afrobeats: { bassTop: 35, bassDrive: 0.25, bassUp: 0.5, bedMid: -3, presence: -2.2, width: 3.5, percWidth: 3.5, snareVerb: 0.6, rimVerb: 0.5, bedLow: 4, bedHigh: -3.5, glue: { drumDrive: 0.25, drumThr: -24, drumRatio: 4, masterThr: -26, masterRatio: 3, clip: 0.55 } } };
+  // v2.36.0 (round 4, each instrument played alone and measured against the four real tracks): the music bed is darker from 1.3 kHz up (bedHigh -6 dB
+  // from bedHighHz, was -3.5 from 2.4 kHz) with a deeper dip at 900 Hz (bedMid -4.5), the log drum has a low-pass of its own (logLP 900 Hz; it was the
+  // one melodic part with no filter at all), presence -3 (was -2.2) and air back to 0 (above). The levels of the keys, pad, pluck, lead, log drum, congas and rim
+  // are in the balance table in templates.js.
+  const WIDTH = { afrobeats: { bassTop: 35, bassDrive: 0.25, bassUp: 0.5, bedMid: -4.5, presence: -3, bedHighHz: 1300, logLP: 900, width: 3.5, percWidth: 3.5, snareVerb: 0.6, rimVerb: 0.5, bedLow: 4, bedHigh: -6, glue: { drumDrive: 0.25, drumThr: -24, drumRatio: 4, masterThr: -26, masterRatio: 3, clip: 0.55 } } };
   Object.keys(WIDTH).forEach(g => {
     if (typeof TEMPLATES === "undefined" || !TEMPLATES[g]) return;
     Object.keys(TEMPLATES[g].styles).forEach(id => {

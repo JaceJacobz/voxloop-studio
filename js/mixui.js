@@ -128,11 +128,14 @@ if (typeof document !== "undefined") document.addEventListener("DOMContentLoaded
         download.href = downloadUrl;
         const rep = S.mixReport;
         let base = (filenameInput && filenameInput.value || "").trim();
+        // a voice-depth version says so in its name, so two downloads never overwrite each other
+        const depthTag = S.mixDepthMode && S.mixDepthMode !== "off" ? { touch: "a-touch-deeper", little: "deeper", much: "much-deeper" }[S.mixDepthMode] : "";
         if (base) {
-            base = base.replace(/[\\/:*?"<>|]+/g, "").replace(/\s+/g, " ").trim();
-            if (!base.toLowerCase().endsWith(".wav")) base += ".wav";
+            base = base.replace(/[\\/:*?"<>|]+/g, "").replace(/\s+/g, " ").trim().replace(/\.wav$/i, "");
+            if (depthTag) base += " - " + depthTag.replace(/-/g, " ");
+            base += ".wav";
         } else {
-            base = `voxloop-master-${bits}bit.wav`;
+            base = `voxloop-master-${bits}bit${depthTag ? "-" + depthTag : ""}.wav`;
         }
         download.setAttribute("download", base);
         const lenHint = rep && rep.durationOutLabel
@@ -224,10 +227,44 @@ if (typeof document !== "undefined") document.addEventListener("DOMContentLoaded
     playAfter.addEventListener("click", () => startPlayback("after"));
     stopButton.addEventListener("click", stopPlayback);
 
+    // ---- voice depth versions (v2.37.1): script.js makes and keeps them, this is the picker under the finished mix ----
+    const depthPick = $("mix-depth-pick"), depthStatus = $("mix-depth-status");
+    const depthButtons = depthPick ? Array.from(depthPick.querySelectorAll("button[data-depth]")) : [];
+    function refreshDepthPick() {
+        const D = window.VLMixDepth;
+        if (!depthPick || !D) return;
+        const st = D.state();
+        depthPick.classList.toggle("hidden", !st.available || !S.mixBuffer);
+        depthButtons.forEach((b) => {
+            const mode = b.dataset.depth, made = st.made.indexOf(mode) >= 0;
+            b.classList.toggle("is-active", mode === st.current);
+            b.setAttribute("aria-pressed", mode === st.current ? "true" : "false");
+            b.disabled = st.busy;
+            b.title = made ? "Already made: switches straight to it" : "Mixes it again with this voice depth";
+        });
+    }
+    depthButtons.forEach((b) => b.addEventListener("click", async () => {
+        const D = window.VLMixDepth, mode = b.dataset.depth;
+        if (!D || D.state().busy) return;
+        const made = D.state().made.indexOf(mode) >= 0;
+        stopPlayback();
+        if (depthStatus) depthStatus.textContent = made || mode === D.state().current ? "" : "Mixing the “" + D.labels[mode] + "” version… this takes about as long as the first mix.";
+        const r = await D.choose(mode);
+        if (depthStatus) {
+            if (r && r.ok) depthStatus.textContent = "Playing and downloading: " + D.labels[D.state().current] + (D.state().current === "off" ? "." : " (the voice moved down with its pitch unchanged).");
+            else depthStatus.textContent = "Could not make that version" + (r && r.error ? ": " + r.error : ".") + " The mix above is unchanged.";
+        }
+        refreshDepthPick();
+    }));
+    window.addEventListener("vl-mix-depth-busy", refreshDepthPick);
+
     // automix.js (via script.js) announces a finished mix
     window.addEventListener("vl-mix-ready", () => {
         stopPlayback();
         refreshDownload();
+        refreshDepthPick();
+        const D = window.VLMixDepth;
+        if (depthStatus && D && D.state().current === "off" && D.state().made.length === 1) depthStatus.textContent = "";
         try { buildComparison(); } catch (error) { console.error(error); compare.classList.add("hidden"); }
     });
 });

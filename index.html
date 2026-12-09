@@ -1096,6 +1096,17 @@
             <a id="mix-download" class="primary-button tune-download mix-download-btn hidden" download="voxloop-master.wav" href="#">
                 Download final mix
             </a>
+            <div id="mix-depth-pick" class="hidden mix-depth-pick">
+                <h4>Voice depth</h4>
+                <p class="nudge-hint">Moves your voice's resonances down without changing its pitch, so a voice sounds fuller and older. If your voice came out light or thin, try a deeper version, listen, and download the one you like. Each new version is mixed again (about as long as the first mix), and the versions you made stay here so you can switch back.</p>
+                <div class="alignment-actions mix-depth-actions" role="group" aria-label="Voice depth">
+                    <button type="button" class="secondary-button is-active" data-depth="off">As mixed</button>
+                    <button type="button" class="secondary-button" data-depth="touch">A touch deeper</button>
+                    <button type="button" class="secondary-button" data-depth="little">Deeper</button>
+                    <button type="button" class="secondary-button" data-depth="much">Much deeper</button>
+                </div>
+                <p id="mix-depth-status" class="nudge-hint" aria-live="polite"></p>
+            </div>
             <div id="mix-compare" class="hidden mix-compare">
                 <h4>Before and after</h4>
                 <div class="alignment-actions tune-play">

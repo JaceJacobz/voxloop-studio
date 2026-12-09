@@ -423,7 +423,10 @@ function createEngine(opts = {}) {
   panFor("bass", bassDuck);
 
   // Log drum: a low wooden / struck recording (marimba, balafon, mbira) played short
-  const logdrum = new SampledInstrument().connect(panFor("logdrum", master));
+  // v2.36.0: the log drum goes through a low-pass of its own (genre fx.logLP, Hz; 20000 = open). It was the one melodic part that skipped every
+  // filter on the music bed, and the marimba recording's bright overtones made up over half of the mix's 1-3 kHz in the beats that had one.
+  const logFilter = new Biquad("lowpass", 20000, { Q: 0.7 }).connect(panFor("logdrum", master));
+  const logdrum = new SampledInstrument().connect(logFilter);
 
   // ---- Harmony ----
   // Keys: a light chorus (stereo width), then the pan and the reverb
@@ -485,7 +488,7 @@ function createEngine(opts = {}) {
     instruments, pan, trackAnalyser, masterAnalyser,
     kick, snare, clap, rim, hat, openhat, shaker, perc, bell, bass, logdrum, chordSynth, pad, pluck, lead,
     chordFilter, padFilter, pluckFilter, leadFilter, bassDrive,
-    master, airShelf, presenceShelf, compressor, cleanPath, masteredPath, masterLow, vocalEQ, harmonyWide, percWide, bedLow, bedMid, bedHigh,
+    master, airShelf, presenceShelf, compressor, cleanPath, masteredPath, masterLow, vocalEQ, harmonyWide, percWide, bedLow, bedMid, bedHigh, logFilter,
     sampler, reverb, reverbSend, delay, delaySend, drumBus, harmonyLevel, harmonyDuck, bassDuck,
     outGain,
     reverbDecay: opts.reverbDecay || 2.5, masteringOn: false
@@ -595,6 +598,8 @@ function createEngine(opts = {}) {
       harmonyWide.width.value = fx.width || 1;
       bedLow.gain.value = fx.bedLow || 0;
       bedHigh.gain.value = fx.bedHigh || 0;
+      bedHigh.frequency.value = fx.bedHighHz || 2400;                  // genre fx.bedHighHz (v2.36.0): where that high shelf starts
+      logFilter.frequency.value = fx.logLP || 20000;                   // genre fx.logLP (v2.36.0): the log drum's low-pass
       bedMid.gain.value = fx.bedMid || 0;
       E.bassDriveFx = fx.bassDrive || 0; setBassDrive();                // genre fx.bassDrive: more of the 808's harmonics (added to the sound's own drive)
       bass.top808 = Math.max(35, fx.bassTop || 41);                    // genre fx.bassTop: where the 808 folds down an octave (never under B1)

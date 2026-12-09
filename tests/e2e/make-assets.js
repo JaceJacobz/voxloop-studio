@@ -7,12 +7,13 @@ const SCEN = {
   rap_inSync: { bpm: 96, pattern: "rnb", prog: "minor4", kind: "rap", delay: 0, noise: 0.0005 },
   rap_late90: { bpm: 96, pattern: "afroAnticipate", prog: "minor4", kind: "rap", delay: 0.09, noise: 0.0005 },
   sung_inSync: { bpm: 96, pattern: "rnb", prog: "minor4", kind: "sung", delay: 0, noise: 0.0005 },
+  sung_baritone: { bpm: 96, pattern: "rnb", prog: "minor4", kind: "sung", base: 125, delay: 0, noise: 0.0005 },
   sung_colour: { bpm: 96, pattern: "rnb", prog: "minor4", kind: "colour", delay: 0, noise: 0.0005 },
   rap_noisy: { bpm: 100, pattern: "halftime", prog: "minor4", kind: "rap", delay: 0, noise: 0.012 }
 };
 const name = process.argv[2] || "rap_inSync", out = process.argv[3] || "/tmp/e2e", sc = SCEN[name]; fs.mkdirSync(out, { recursive: true });
 const bars = 16, beat = B.render({ bpm: sc.bpm, pattern: sc.pattern, prog: sc.prog, bars, seed: 5, tonic: 57, stab: sc.pattern.startsWith("afro") });
-let truthOut = null; let plan = sc.kind === "colour" ? (() => { const cv = S.colourVocal(45, 4, 2 * beat.bar + 0.3); truthOut = cv.truth; return cv.plan; })() : sc.kind === "rap" ? S.rappedOnGrid(sc.bpm, bars, 11, 2) : S.sung(200, 11, bars * beat.bar - 2 * beat.bar).map((s) => Object.assign({}, s, { t0: s.t0 + 2 * beat.bar }));
+let truthOut = null; let plan = sc.kind === "colour" ? (() => { const cv = S.colourVocal(45, 4, 2 * beat.bar + 0.3); truthOut = cv.truth; return cv.plan; })() : sc.kind === "rap" ? S.rappedOnGrid(sc.bpm, bars, 11, 2) : S.sung(sc.base || 200, 11, bars * beat.bar - 2 * beat.bar).map((s) => Object.assign({}, s, { t0: s.t0 + 2 * beat.bar }));
 const v = S.render(plan, { tract: 1, sibHz: 5400, seed: 3, noise: sc.noise });
 let x = v.x; if (sc.delay) { const d = Math.round(sc.delay * v.sr), o = new Float32Array(x.length + d); o.set(x, d); x = o; }
 fs.writeFileSync(path.join(out, "vocal.wav"), wav([x], v.sr)); fs.writeFileSync(path.join(out, "beat.wav"), wav(beat.channels, beat.sr));

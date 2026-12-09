@@ -1564,6 +1564,10 @@ audio { color-scheme: dark; }
 .mix-compare { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
 .mix-compare h4 { margin-bottom: 12px; font-size: 15px; font-weight: 600; }
 .mix-compare .alignment-actions { margin-top: 0; }
+.mix-depth-pick { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.mix-depth-pick h4 { margin-bottom: 8px; font-size: 15px; font-weight: 600; }
+.mix-depth-pick .alignment-actions { margin-top: 12px; }
+.mix-depth-pick .secondary-button[disabled] { opacity: 0.55; }
 
 .level-panel {
     margin-top: 16px;

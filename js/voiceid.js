@@ -28,6 +28,8 @@
     "use strict";
 
     const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+    // Under this sung pitch (median) a voice is a low male voice (bass or baritone): the effects keep its body (v2.37.0)
+    const LOW_MALE_HZ = 170;
     const lerp = (a, b, u) => a + (b - a) * u;
     const smooth01 = (x, a, b) => clamp((x - a) / ((b - a) || 1), 0, 1);
     const hz = (m) => 440 * Math.pow(2, (m - 69) / 12);
@@ -227,10 +229,13 @@
         // read anywhere from 1.03 to 1.21 depending on the pitch sung, which would have caused exactly the wrong-label
         // problem this module exists to prevent.)
         const f0m = out.f0.median;
-        const reg = f0m < 105 ? "bass" : f0m < 150 ? "baritone" : f0m < 205 ? "tenor / low alto" : f0m < 300 ? "alto / high tenor" : f0m < 480 ? "soprano / falsetto" : "very high / child";
-        const regConf = f0m < 105 || f0m > 330 ? 0.85 : f0m < 150 ? 0.75 : 0.55;
+        // v2.37.0: a baritone who sings a pop song sits around 120-165 Hz (the old line at 150 Hz called a baritone at 152 Hz "tenor / low alto"
+        // and the effects then treated a low male voice like a light one). Under 170 Hz the voice is a low male voice (bass or baritone).
+        const reg = f0m < 105 ? "bass" : f0m < 165 ? "baritone" : f0m < 205 ? "tenor / low alto" : f0m < 300 ? "alto / high tenor" : f0m < 480 ? "soprano / falsetto" : "very high / child";
+        const regConf = f0m < 105 || f0m > 330 ? 0.85 : f0m < 165 ? 0.75 : 0.55;
         out.register = reg;
-        out.range = f0m < 150 ? "low" : f0m < 235 ? "mid" : "high";
+        out.range = f0m < LOW_MALE_HZ ? "low" : f0m < 235 ? "mid" : "high";
+        out.lowMale = f0m < LOW_MALE_HZ;
 
         // ---- 6. confidence: enough voice, a clear register, a decided delivery
         const dataC = clamp(out.voicedSec / 6, 0.3, 1);
@@ -264,7 +269,7 @@
         const q = Object.assign({}, p);
         if (ov.delivery && ov.delivery !== "auto") { q.delivery = Object.assign({}, p.delivery, { label: ov.delivery }); q.confidence = Math.max(q.confidence, 0.8); q.overridden = true; }
         if (ov.range && ov.range !== "auto") {
-            q.range = ov.range; q.overridden = true; q.confidence = Math.max(q.confidence, 0.8);
+            q.range = ov.range; q.lowMale = ov.range === "low"; q.overridden = true; q.confidence = Math.max(q.confidence, 0.8);
             if (q.hints) q.hints = Object.assign({}, q.hints, { hpHz: ov.range === "high" ? 120 : ov.range === "low" ? 70 : 90 });
         }
         return q;
