@@ -26,8 +26,10 @@ let bad = 0; const check = (n, ok, x) => { if (!ok) bad++; console.log((ok ? 'PA
     await p.waitForTimeout(500);
   }
   const summary = await p.evaluate(() => VLAutopilot.state.summary.map(s => s.text));
-  // the person closes Autopilot's last card with "See my mix"; the picker lives in the mix section behind it
+  // (the old final card is gone: Autopilot ends on the Finish page)
   for (let i = 0; i < 40; i++) { const gone = await p.evaluate(() => { const d = document.getElementById('ap-deck'); const x = d && !d.hidden && d.querySelector('.apd-card.is-in [data-id="mix"]'); if (x) { x.click(); return false; } return !d || d.hidden; }); if (gone) break; await p.waitForTimeout(250); }
+  // v2.38.0: Autopilot now ends on the Finish page; the picker under the mix is reached through "My steps"
+  await p.evaluate(() => { if (window.VLFinish && VLFinish.isOpen) VLFinish.close(true); }); await p.waitForTimeout(600);
   const has = (re) => summary.some(t => re.test(t));
   check('first mix finished with no page errors', st.s === 'done' && errs.length === 0, st.s + ' ' + errs.join(' | '));
   check('the old pre-mix Voice depth select is gone', !oldSelect);

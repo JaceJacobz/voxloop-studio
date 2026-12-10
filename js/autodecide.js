@@ -219,10 +219,12 @@
         // A beat built in Beat Lab is complete by design, and a phone that is short of memory skips the extras.
         const fill = !c.fromBeatLab && !c.lowMemory;
         // a backing harmony only suits a sung vocal with a known key
-        const harmony = c.delivery === "sung" && c.keyKnown && (genre === "rnb" || genre === "afrobeats" || genre === "amapiano") ? 2 : 0;
+        // ...and not when the singer already stacked their own lanes in Studio: the added harmony is built from the WHOLE vocal, so it would sing
+        // a third above the singer's harmonies and adlibs too (a harmony of a harmony), which sounds like a clash.
+        const harmony = c.delivery === "sung" && c.keyKnown && !c.hasBacking && (genre === "rnb" || genre === "afrobeats" || genre === "amapiano") ? 2 : 0;
         why.push("Polish: " + polish + " (suits " + genre + (genre === "rnb" && polish === "radio" ? ", and the take is clean enough to keep its shine" : "") + ").");
         why.push("Voice level: " + balance + ".");
-        why.push(harmony ? "Added a quiet third-above harmony, because the vocal is sung in a known key." : "No added harmony: " + (rapped ? "this is a rap" : c.keyKnown ? "it does not suit this style" : "the key is not known well enough") + ".");
+        why.push(harmony ? "Added a quiet third-above harmony, because the vocal is sung in a known key." : "No added harmony: " + (c.hasBacking ? "you recorded your own harmonies and adlibs in Studio, so nothing is stacked on top of them" : rapped ? "this is a rap" : c.keyKnown ? "it does not suit this style" : "the key is not known well enough") + ".");
         why.push(fill ? "Listening for missing instruments: a part is added only if " + (genre === "universal" ? "the style is clear (it is not yet, so expect nothing)" : "this " + genre + " beat has a real hole in something the genre needs") + ", with a reason; a complete beat is left exactly as it is."
             : c.fromBeatLab ? "No instrument check: this beat was built in Beat Lab, so it is complete by design." : "No instrument check: this device is short of memory.");
         return { polish, balance, instrumentBalance: "balanced", harmony, beatEnhance, fillInstruments: fill, fillGate: fill ? "autopilot" : null, why };

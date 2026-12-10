@@ -711,6 +711,7 @@
             fl.map((f) => '<label class="fx-chk"><input type="checkbox" data-flav="' + f[0] + '"' + (st.flavors[f[0]] ? " checked" : "") + "> " + f[1] + "</label>").join("") +
             '<div class="fx-intens"><span>How much:</span><div class="fx-seg" id="fx-intens" role="group" aria-label="How much">' + [["subtle", "Subtle"], ["normal", "Normal"], ["lots", "Lots"]].map((i) => '<button type="button" data-int="' + i[0] + '" class="' + (st.intensity === i[0] ? "is-on" : "") + '">' + i[1] + "</button>").join("") + "</div></div></details>" +
             '<label class="fx-ap-row"><input type="checkbox" id="fx-ap"' + (apOn() ? " checked" : "") + '> <span><b>Autopilot</b>: produce my vocals automatically when I send the mix to Pipeline</span></label>' +
+            '<label class="fx-ap-row"><input type="checkbox" id="fx-bk"' + (window.VLDAW && window.VLDAW.backing && window.VLDAW.backing.on ? " checked" : "") + '> <span><b>Backing polish</b>: glue harmonies under the lead (shared compressor and room, ducking) and give adlibs echo throws and a look, when I send the mix to Pipeline</span></label>' +
                         '<div class="fx-intens"><span>Voice:</span><div class="fx-seg" id="fx-voice" role="group" aria-label="Voice type (Auto detects it; tap to correct it)">' + [["auto", "Auto"], ["sung", "Sung"], ["rapped", "Rapped"], ["low", "Low"], ["mid", "Mid"], ["high", "High"]].map((i) => '<button type="button" data-vc="' + i[0] + '" class="' + ((i[0] === "auto" && !st.voice) || (st.voice && (st.voice.delivery === i[0] || st.voice.range === i[0])) ? "is-on" : "") + '">' + i[1] + "</button>").join("") + "</div></div>" +
             policyHtml() +
             '<button type="button" class="fx-btn fx-auto" id="fx-listen">' + VLI("sparkle", 15) + ' Listen & make a plan</button> <span class="fx-busy" id="fx-plan-busy" hidden></span>' +
@@ -721,6 +722,7 @@
         $$("[data-flav]", body).forEach((c) => c.addEventListener("change", () => { st.flavors[c.dataset.flav] = c.checked; }));
         $$("#fx-intens [data-int]", body).forEach((b) => b.addEventListener("click", () => { st.intensity = b.dataset.int; $$("#fx-intens button", body).forEach((x) => x.classList.toggle("is-on", x === b)); }));
         const apBox = $("#fx-ap"); if (apBox) apBox.addEventListener("change", () => apSet(apBox.checked));
+        const bkBox = $("#fx-bk"); if (bkBox) bkBox.addEventListener("change", () => { if (window.VLDAW && window.VLDAW.backing) window.VLDAW.backing.set(bkBox.checked); });
                 $$("#fx-voice [data-vc]", body).forEach((b) => b.addEventListener("click", () => {
             const k = b.dataset.vc, v = Object.assign({}, st.voice || {});
             if (k === "auto") st.voice = null;

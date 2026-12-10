@@ -76,13 +76,14 @@
             '<label class="toggle ap-toggle" title="Autopilot on or off"><input type="checkbox" id="ap-toggle"><span class="toggle-ui"></span><span class="sr-only">Autopilot</span></label></div>' +
             '<ol class="ap-steps" id="ap-steps">' + STEPS.map((s) => '<li data-ap="' + s[0] + '"><span class="ap-dot"></span>' + s[1] + "</li>").join("") + "</ol>" +
             '<p class="ap-now" id="ap-now" aria-live="polite"></p>' +
-            '<div class="ap-actions"><button type="button" class="secondary-button small" id="ap-takeover" hidden>Take over</button><button type="button" class="secondary-button small" id="ap-again" hidden>Run Autopilot again</button></div>' +
+            '<div class="ap-actions"><button type="button" class="secondary-button small" id="ap-takeover" hidden>Take over</button><button type="button" class="secondary-button small" id="ap-finish" hidden>Open the Finish page</button><button type="button" class="secondary-button small" id="ap-again" hidden>Run Autopilot again</button></div>' +
             '<details class="ap-summary" id="ap-summary" hidden><summary><span id="ap-summary-title">What Voxloop did</span></summary><div id="ap-summary-body"></div></details>';
         rail.parentNode.insertBefore(card, rail.nextSibling);
         const tg = $("ap-toggle"); tg.checked = A.on;
         tg.addEventListener("change", () => { A.on = tg.checked; save(); paint(); if (A.on) maybeStart(); });
         $("ap-takeover").addEventListener("click", () => { A.cancelled = true; });
         $("ap-again").addEventListener("click", () => run(true));
+        $("ap-finish").addEventListener("click", () => { if (window.VLFinish) window.VLFinish.open(); });
         paint(); return card;
     }
     function paint() {
@@ -98,6 +99,7 @@
         });
         $("ap-takeover").hidden = A.state !== "running";
         $("ap-again").hidden = !(A.state === "done" || A.state === "error" || A.state === "cancelled");
+        $("ap-finish").hidden = !(A.state === "done" && A.base && window.VLFinish);
         const total = A.summary.length;
         const box = $("ap-summary"); box.hidden = !(A.state === "done" && total);
         if (!box.hidden) {
@@ -403,8 +405,10 @@
         } else note("clean", ranC ? "You ran the clean-up yourself; Autopilot kept your result." : "Using the clean-up options you ticked.");
         if (ranC) return;
         const st = $("prep-status"); st.textContent = "";
+        const t0 = Date.now();
         $("prep-run-button").click();
         await waitFor(() => /Done|Nothing|failed/i.test(st.textContent) && !$("prep-run-button").disabled, 240000, "the clean-up");
+        A.stageSec.prep = (Date.now() - t0) / 1000;
         const rep = [...document.querySelectorAll("#prep-report li")].map((l) => l.textContent);
         if (rep.length) note("clean", rep); else if (/Nothing/i.test(st.textContent)) note("clean", "Clean-up checked the recording: nothing needed changing.");
     }
@@ -427,10 +431,13 @@
             S.autopilotTuneCap = d.strengthCap;
             S.autopilotKeyOnly = true;                                  // the target is the beat's key, every time: no line keeps the singer's own notes outside it
             S.autopilotExact = !!d.exact;                               // and, for a sung or sung-and-rapped take, every sung note lands ON its key note (v2.31.2), not just near it
+            A.tuneUsed = { cap: d.strengthCap, exact: !!d.exact, keyOnly: true };
         }
         const st = $("tune-status"); st.textContent = "";
+        const t0 = Date.now();
         $("tune-run-button").click();
         await waitFor(() => /done|Tuned|failed|corrected/i.test(st.textContent) && !$("tune-run-button").disabled, 300000, "pitch correction");
+        A.stageSec.tune = (Date.now() - t0) / 1000;
         const keyOnlyRun = !!S.autopilotKeyOnly, exactRun = !!S.autopilotExact; S.autopilotKeyOnly = false; S.autopilotExact = false;        // only Autopilot's own run is key-only: a run you start by hand later follows your checkboxes
         note("tune", st.textContent);
         if (exactRun) note("tune", "Exact landing: each sung note was put on its key note (the middle of the note, not just near it), with a quick move onto it; the wobble inside held notes is calmed, not removed. Rapped or spoken lines were left as performed.");
@@ -456,8 +463,8 @@
         if (A.stepAuto.mix) {
             const bkSrc = window.VLState && window.VLState.beatKey && window.VLState.beatKey.source;
             const lowMem = typeof navigator !== "undefined" && navigator.deviceMemory ? navigator.deviceMemory <= 4 : false;
-            const d = AD.mixDecision({ genreId: A.prof.genreId, delivery: A.prof.delivery, keyKnown: A.prof.keyKnown, vocalQuality: A.prof.vocalQuality, fromBeatLab: bkSrc === "Beat Lab", lowMemory: lowMem });
-            window.VLState.autopilotFillGate = d.fillGate === "autopilot";
+            const d = AD.mixDecision({ genreId: A.prof.genreId, delivery: A.prof.delivery, keyKnown: A.prof.keyKnown, vocalQuality: A.prof.vocalQuality, fromBeatLab: bkSrc === "Beat Lab", lowMemory: lowMem, hasBacking: !!(window.VLState && window.VLState.studioStack && window.VLState.studioStack.extras > 0) });
+            window.VLState.autopilotFillGate = d.fillGate === "autopilot"; A.fillGateUsed = !!window.VLState.autopilotFillGate;
             const styleYou = chosenStyle(); if (!styleYou) setSelect("mix-style", "auto"); setSelect("mix-ambience", "auto"); setSelect("mix-resonance", "auto"); setSelect("mix-calm", "auto");
             setSelect("mix-polish", d.polish); setSelect("mix-balance", d.balance); setSelect("instrument-balance", d.instrumentBalance); setSelect("harmony-select", String(d.harmony));
             setCheck("beat-enhance", d.beatEnhance); setCheck("fill-instruments", d.fillInstruments);
@@ -465,9 +472,11 @@
             note("mix", d.why);
         } else note("mix", "Using the mix options you chose.");
         const st = $("automix-status"); if (st) st.textContent = "";
+        const t0 = Date.now();
         $("automix-button").click();
         try { await waitFor(() => st && /complete|failed|error/i.test(st.textContent) && !$("automix-button").disabled, 600000, "the mix and master"); }
         finally { window.VLState.autopilotFillGate = false; }
+        A.stageSec.mix = (Date.now() - t0) / 1000;
         if (/failed|error/i.test(st.textContent)) throw new Error(st.textContent);
         const S = window.VLState;
         // what the mix and master actually did (the same lines the report shows)
@@ -478,13 +487,29 @@
         if (V && V.lowMale) note("mix", "Your voice is low. If it sounds light or thin to you, try Voice depth under your mix: it makes a deeper version you can play and download next to this one.");
     }
 
+    // What Autopilot gave: the starting point of the Finish page. "Return to default" puts exactly this back, and every control there is
+    // measured against it (the choice Autopilot made is marked, and a choice that differs from it is shown as a change).
+    function captureBase() {
+        const S = window.VLState, tuned = S.tunedVocal || null, used = A.tuneUsed;
+        return {
+            denoise: !!($("prep-denoise") && $("prep-denoise").checked), tempo: !!($("prep-tempo") && $("prep-tempo").checked), timing: !!($("prep-timing") && $("prep-timing").checked),
+            prepReport: [...document.querySelectorAll("#prep-report li")].map((l) => l.textContent),
+            tuneOn: !!tuned, tuneCap: used ? used.cap : (tuned ? 100 : 0), tuneExact: used ? used.exact : false, tuneKeyOnly: used ? used.keyOnly : false,
+            delivery: A.prof ? A.prof.delivery : null, voiceConfidence: A.prof ? A.prof.voiceConfidence : null,
+            fillGate: !!A.fillGateUsed, stageSec: Object.assign({}, A.stageSec),
+            prepared: S.preparedVocal || null, tuned,
+            tuneMeta: { tuneListen: S.tuneListen || null, phraseResult: S.phraseResult || null, tuneWhy: S.tuneWhy || null, octaveResult: S.octaveResult || null, tuneOptionsUsed: S.tuneOptionsUsed || null, tuneOptions: S.tuneOptions || null },
+            mix: S.mixBuffer || null, report: S.mixReport || null, levelPlan: S.levelPlan || null
+        };
+    }
+
     // ------------------------------------------------------------------ run
     let startedAt = 0, runKey = "";
     async function run(force, opts) {
         if (A.running) return;
         opts = opts || {};
         buildCard();
-        Object.keys(headline).forEach((k) => delete headline[k]); A.running = true; A.cancelled = false; A.error = null; A.summary = []; A.decisions = {}; A.skippedTune = false; A.state = "running"; A.runs++; startedAt = Date.now();
+        Object.keys(headline).forEach((k) => delete headline[k]); A.running = true; A.cancelled = false; A.error = null; A.summary = []; A.decisions = {}; A.skippedTune = false; A.tuneUsed = null; A.fillGateUsed = false; A.stageSec = {}; A.base = null; A.state = "running"; A.runs++; startedAt = Date.now();
         window.VLAutopilot.alignment = null;
         const D = Deck();
         if (D && !D.isOpen) D.open(DECK_STEPS, { onTakeover: () => { A.cancelled = true; } });
@@ -503,7 +528,15 @@
             await runStep("mix", stepMix);
             A.state = "done"; A.current = "mix"; say("Done. Your finished song is in the Mix step.");
             window.VLNoAutoScroll = false;
-            if (D && D.isOpen) {
+            A.base = captureBase();
+            // v2.38.0: Autopilot ends on the Finish page, where the singer can change timing, tuning, voice depth and loudness before downloading
+            let finishOpened = false;
+            if (window.VLFinish && A.base.mix) {
+                try { if (D && D.isOpen) D.close(); paint(); finishOpened = !!window.VLFinish.open({ first: true }); }
+                catch (e) { console.warn("Finish page could not open, showing the mix step instead:", e); }
+            }
+            if (finishOpened) { /* the Finish page is up */ }
+            else if (D && D.isOpen) {
                 const by = {}; A.summary.forEach((x) => (by[x.step] = by[x.step] || []).push(x.text));
                 const names = Object.fromEntries(STEPS), safe = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;");
                 const details = Object.keys(by).map((k) => "<h4>" + (names[k] || k) + "</h4><ul>" + by[k].map((t) => "<li>" + safe(t) + "</li>").join("") + "</ul>").join("");

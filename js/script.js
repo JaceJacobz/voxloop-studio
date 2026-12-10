@@ -2297,6 +2297,18 @@ function showVocalTempo() {
     // so they can be switched between and downloaded. "off" is always kept; at most two others are kept (the newest) to spare a phone's memory.
     const depthSet = { opts: null, fillGate: false, versions: {}, current: "off", busy: false };
     const DEPTH_LABEL = { off: "As mixed", touch: "A touch deeper", little: "Deeper", much: "Much deeper" };
+    // The Finish page (v2.38.0) puts a version it already made back on screen. quiet = only the state changes (nothing is encoded again);
+    // the mix step is refreshed in full when the person goes back to it.
+    window.VLMixShow = function (buffer, report, depthMode, quiet) {
+        const S = window.VLState;
+        if (!buffer) return false;
+        depthSet.current = depthMode || "off";
+        depthSet.versions = { [depthSet.current]: { buffer, report } };
+        if (report) S.mixReport = report;
+        if (quiet) { S.mixBuffer = buffer; S.mixDepthMode = depthSet.current; return true; }
+        showMix(buffer);
+        return true;
+    };
     window.VLMixDepth = {
         labels: DEPTH_LABEL,
         state() { return { available: !!depthSet.opts, current: depthSet.current, made: Object.keys(depthSet.versions), busy: depthSet.busy }; },
@@ -2395,6 +2407,12 @@ function showVocalTempo() {
                     ambience,
                     depth: "off"
                 };
+                // Finish page (v2.38.0): the voice depth and loudness the singer picked there. Autopilot's own run never sets these.
+                const fa = window.VLState.finishAdjust;
+                if (fa) {
+                    if (fa.depth && fa.depth !== "off") mixOpts.depth = fa.depth;
+                    if (fa.trimDb) mixOpts.vocalTrimDb = fa.trimDb;
+                }
                 const mixedBuffer = await window.VLAutomix.process(window.VLState, mixOpts);
 
                 if (autoMixStatus) autoMixStatus.textContent = "Automix complete!";
@@ -2402,8 +2420,8 @@ function showVocalTempo() {
                 // A new full mix starts a new set of voice-depth versions: this one is "As mixed".
                 depthSet.opts = mixOpts;
                 depthSet.fillGate = !!window.VLState.autopilotFillGate;
-                depthSet.versions = { off: { buffer: mixedBuffer, report: window.VLState.mixReport } };
-                depthSet.current = "off";
+                depthSet.current = mixOpts.depth;
+                depthSet.versions = { [mixOpts.depth]: { buffer: mixedBuffer, report: window.VLState.mixReport } };
                 showMix(mixedBuffer);
 
             } catch (error) {

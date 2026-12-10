@@ -1030,6 +1030,22 @@ async function processAutomix(state, options) {
 
   const plan = engine.plan(vocalChannels, beatChannels, sr, offset, levelOptions);
 
+  // Finish page: the singer asked for the voice louder or softer than Autopilot set it.
+  // Applied AFTER the level plan on purpose: the plan's own job is to hold the vocal at its
+  // target against the beat, so a trim fed through it would be undone (and a boost can be
+  // clamped by its no-clipping rule). Everything built from the voice below (space, harmony,
+  // mid dip, instrument balance) follows the new level, so the mix stays in proportion.
+  const trimDb = Math.max(-9, Math.min(6, Number(opt.vocalTrimDb) || 0));
+  if (Math.abs(trimDb) >= 0.05) {
+    const k = Math.pow(10, trimDb / 20);
+    for (let c = 0; c < vocalChannels.length; c++) {
+      const src = vocalChannels[c], out = new Float32Array(src.length);
+      for (let i = 0; i < src.length; i++) out[i] = src[i] * k;
+      vocalChannels[c] = out;
+    }
+    lines.push(`Vocal loudness: you asked for the voice ${Math.abs(trimDb).toFixed(1)} dB ${trimDb > 0 ? "louder" : "softer"} than Autopilot set it, against the beat.`);
+  }
+
   if (plan.warning) lines.push(plan.warning);
   else if (plan.mode === "off") lines.push("Left the vocal and beat levels as they are.");
   else {
@@ -1143,11 +1159,24 @@ async function processAutomix(state, options) {
           await nextFrame();
           try {
             const h = await Tune.harmonizeVocal(vocalChannels, sr, Object.assign({}, keyOpts, { degrees }), (f) => setStatus(`Building the harmony… ${Math.round(f * 100)}%`));
-            const hPlaced = engine.placeVocal(h.audio.harmony, sr, plan, Math.ceil(plan.totalSec * sr));
+            // built from the lead, so it has the lead's exact timing and vibrato: make it sound like another singer (a little later, a drift of its own)
+            const BK = window.VLBacking;
+            let hAudio = h.audio.harmony, human = false;
+            if (BK) { try { hAudio = BK.humanize(hAudio, sr, { layer: 0, seed: 17 }); human = true; } catch (e) { console.warn("harmony humanize failed", e); } }
+            const hPlaced = engine.placeVocal(hAudio, sr, plan, Math.ceil(plan.totalSec * sr));
             const stem = Fx.harmonyStem(hPlaced, sr, { belowDb: space.harmonyBelowDb });
-            stems.push(stem.channels);
             const names = { 2: "a third", 4: "a fifth", 7: "an octave" };
             lines.push(`Added a harmony ${names[degrees] || "above"} above the lead, in the beat's key, ${stem.belowDb} dB below the voice.`);
+            if (human) lines.push("The harmony comes in a little after the lead, each phrase by a slightly different amount, with a drift of its own, so it sounds like a second singer and not a copy.");
+            // one room of its own, dipping under the lead while it sings (the harmony had no reverb at all before)
+            let stemOut = stem.channels;
+            if (BK && space.reverbBelowDb < 28) {
+              try {
+                const bus = await BK.treatHarmonyBus(stem.channels, sr, Fx.toMono(placed), { glue: false, roomBelowDb: Math.max(8, space.reverbBelowDb - 3), swingDb: 3, carveDb: 3.5 }, { deps: window.VLFx });
+                stemOut = bus.channels; bus.notes.forEach((t) => lines.push(t));
+              } catch (e) { console.warn("harmony room failed", e); lines.push("The harmony went in without its own room (it could not be built)."); }
+            }
+            stems.push(stemOut);
           } catch (error) {
             console.error(error);
             lines.push("Skipped the harmony: it could not be built for this vocal.");
