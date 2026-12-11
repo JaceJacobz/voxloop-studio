@@ -187,11 +187,15 @@
         l.style.transform = "translateX(" + (headW + x) + "px)";
     }
     // On a phone the lane head only shows the essentials (name, record arm, more). "More" opens the rest.
-    const openLanes = new Set();
+    const openLanes = new Set(), autoOpened = new Set();
     function laneMore() {
         document.querySelectorAll(".studio-lane[data-lane-id]").forEach((row) => {
             const id = row.dataset.laneId, btns = row.querySelector(".lane-btns");
             if (!btns) return;
+            // v2.40.0: a lane of an old project that now plays your take as sung has a note to read (daw.js): open its controls once so the note is not hidden behind "more"
+            const lane = window.VLDAW && window.VLDAW.lanes && window.VLDAW.lanes.find((x) => x.id === id);
+            if (lane && lane.legacyDegrees && !autoOpened.has(id)) { autoOpened.add(id); openLanes.add(id); }
+            else if (lane && !lane.legacyDegrees) autoOpened.delete(id);
             let b = btns.querySelector('[data-act="more"]');
             if (!b) {
                 b = document.createElement("button");

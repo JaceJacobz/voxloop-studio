@@ -308,6 +308,13 @@ document.addEventListener("DOMContentLoaded", () => {
             // v2.33.0: what the Tune step heard in the voice AS RECORDED (how well it fit each key), kept for the key check after the master (keylisten.js)
             if (S) S.tuneListen = { keyFit: result.keyFit || null, inKeyPct: result.stats && result.stats.original ? result.stats.original.inKeyPct : null, transposed: !!(result.transposeAuto || result.transposeManual) };
             buildBuffers(result, vocal, abOriginal);
+            // v2.40.0: Studio's backing lanes are tuned one by one, each on its own (one voice at a time), to the same key and settings,
+            // and moved by the same whole-vocal move the lead got. (Before, lead and backing were tuned as one blended vocal.)
+            if (window.VLStack && window.VLStack.activeFor(S)) {
+                const job = window.VLStack.tuneStems(S, vocal, S.tunedVocal, options, result, { tune: window.VLTune, status: (t) => { statusLine.textContent = t; } });
+                try { const done = await job; if (done) S.tuneStemsNote = "Your backing lanes were tuned one by one, each to the key on its own."; }
+                catch (stemErr) { console.warn("Backing lanes were not tuned:", stemErr); S.tuneStemsNote = null; }
+            } else S.tuneStemsNote = null;
             showResults(result);
             if (result.selective) {
                 const s = result.selective;

@@ -947,6 +947,55 @@
         }
     };
 
+    // ---- Chorus (v2.40.0) ----
+    // A few slightly late copies of the voice whose delay drifts slowly (that drift is what makes it a chorus and not the Doubler's
+    // fixed double), spread from left to right. The backing module's "Wide chorus" adlib look uses THIS function (VLFx.util.chorus),
+    // so what you hear on an adlib is exactly what this plugin does with its default settings.
+    //   p: mix %, voices 2-4, depth ms (how far the delay drifts), rate Hz (the slowest-to-fastest copies run at 0.74x-1.42x of it),
+    //      delay ms (middle copy; the others sit at 0.65x-1.35x), spread %, tone (high cut on the copies, Hz), seed.
+    const CHORUS_SHAPE = {
+        2: { pans: [-1, 1], rate: [0.74, 1.42], delay: [0.76, 1.24] },
+        3: { pans: [-1, 0, 1], rate: [0.74, 1.06, 1.42], delay: [11 / 17, 1, 23 / 17] },
+        4: { pans: [-1, -1 / 3, 1 / 3, 1], rate: [0.74, 1.06, 0.9, 1.42], delay: [0.62, 1, 0.82, 1.38] }
+    };
+    function chorusDSP(ch, sr, p) {
+        p = Object.assign({ mix: 50, voices: 3, depth: 2.4, rate: 0.5, delay: 17, spread: 85, tone: 16000, seed: 4 }, p || {});
+        const voices = Math.max(2, Math.min(4, Math.round(p.voices))), shape = CHORUS_SHAPE[voices];
+        const m = mono(ch), n = m.length, L = new Float32Array(n), R = new Float32Array(n), r = mulberry(p.seed);
+        const rd = (x, pos) => { const k = Math.floor(pos); if (k < 0 || k >= x.length - 1) return 0; const f = pos - k; return x[k] * (1 - f) + x[k + 1] * f; };
+        const per = (p.mix / 100) / Math.sqrt(voices), TAU = Math.PI * 2;
+        for (let v = 0; v < voices; v++) {
+            const ph = r() * TAU, base = p.delay * shape.delay[v] / 1000 * sr, depth = p.depth / 1000 * sr, w = TAU * p.rate * shape.rate[v] / sr;
+            const th = (shape.pans[v] * p.spread / 100 + 1) * Math.PI / 4, gl = Math.cos(th) * Math.SQRT2, gr = Math.sin(th) * Math.SQRT2;
+            const lp = p.tone < 15500 ? 1 - Math.exp(-TAU * p.tone / sr) : 1; let y = 0;
+            for (let i = 0; i < n; i++) {
+                let s = rd(m, i - base - depth * (1 + Math.sin(w * i + ph)) * 0.5);
+                if (lp < 1) { y += lp * (s - y); s = y; }
+                L[i] += s * per * gl; R[i] += s * per * gr;
+            }
+        }
+        const dryL = ch[0], dryR = ch.length > 1 ? ch[1] : ch[0];
+        for (let i = 0; i < n; i++) { L[i] += dryL[i]; R[i] += dryR[i]; }
+        return [L, R];
+    }
+    P.chorus = {
+        id: "chorus", name: "VL Chorus", cat: "Space", icon: "p-chorus",
+        blurb: "Thickens and widens a voice with a few copies that drift a little in time, so it sounds like several singers close together.",
+        likeA: "Chorus",
+        easy: ["mix", "spread"],
+        params: [
+            R("mix", "Chorus level", 0, 100, 1, 50, "%", { easyLabel: "How much chorus" }),
+            R("spread", "Stereo spread", 0, 100, 1, 85, "%", { easyLabel: "Width" }),
+            R("voices", "Copies", 2, 4, 1, 3, "", {}),
+            R("depth", "Drift depth", 0.5, 6, 0.1, 2.4, " ms", {}),
+            R("rate", "Drift speed", 0.1, 2, 0.05, 0.5, " Hz", {}),
+            R("delay", "Delay", 6, 30, 1, 17, " ms", {}),
+            R("tone", "Tone (high cut)", 3000, 16000, 100, 16000, " Hz", {})
+        ],
+        presets: { "Default": {}, "Subtle double": { mix: 30, voices: 2, depth: 1.5, spread: 70 }, "Lush and wide": { mix: 65, voices: 4, depth: 3.4, spread: 100, tone: 11000 }, "Slow shimmer": { mix: 45, rate: 0.25, depth: 4, delay: 22 } },
+        async process(ch, sr, p) { return { channels: chorusDSP(ch, sr, p) }; }
+    };
+
     // ---- Crowd (stack many copies) ----
     P.crowd = {
         id: "crowd", name: "VL Crowd", cat: "Creative", icon: "p-crowd",
@@ -1185,7 +1234,7 @@
         }
     };
 
-    const ORDER = ["tune", "pitchedit", "gate", "harmony", "deess", "eq", "comp", "sat", "voice", "doubler", "resonance", "crowd", "imager", "orbit", "delay", "reverb", "level", "limit"];
+    const ORDER = ["tune", "pitchedit", "gate", "harmony", "deess", "eq", "comp", "sat", "voice", "doubler", "chorus", "resonance", "crowd", "imager", "orbit", "delay", "reverb", "level", "limit"];
 
     function defaults(id) {
         const pl = P[id], o = {};
@@ -1217,5 +1266,5 @@
         return { channels: cur, reused };
     }
 
-    root.VLFx = { P, ORDER, NOTE_NAMES, SCALE_OPTS, defaults, withPreset, runChain, runTask, schedStats, schedReset, workerLimit: maxWorkers, byteBudget, util: { dbLin, linDb, rms, peak, mono, copy, stereo, padTo, bqCoef, bqRun, clamp, mulberry, mixInto } };
+    root.VLFx = { P, ORDER, NOTE_NAMES, SCALE_OPTS, defaults, withPreset, runChain, runTask, schedStats, schedReset, workerLimit: maxWorkers, byteBudget, util: { dbLin, linDb, rms, peak, mono, copy, stereo, padTo, bqCoef, bqRun, clamp, mulberry, mixInto, chorus: chorusDSP } };
 })(typeof window !== "undefined" ? window : globalThis);

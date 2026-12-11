@@ -674,7 +674,17 @@ async function processAutomix(state, options) {
     opt.fillInstruments = false; opt.beatEnhance = false; opt.resonance = "off"; opt.ambience = "off";
     try { setStatus("This phone has limited memory, so Voxloop is using a lighter mix to avoid crashing."); } catch (e) { /* status is optional */ }
   }
-  const vocal = state.tunedVocal || state.preparedVocal || state.vocalBuffer;   // corrected, else cleaned-up, else as recorded
+  let vocal = state.tunedVocal || state.preparedVocal || state.vocalBuffer;   // corrected, else cleaned-up, else as recorded
+  // v2.40.0: Studio's lead went through clean-up and tuning ALONE and its backing lanes followed as stems. Put them back together now:
+  // the lead as it ended up, the backing lanes treated as Studio chose (harmony bus, adlib looks), one vocal for the rest of the mix.
+  let stackAsm = null;
+  if (window.VLStack && window.VLStack.activeFor(state)) {
+    try {
+      stackAsm = await window.VLStack.assemble(state, { status: (t) => { try { setStatus(t); } catch (e) { /* status is optional */ } }, polish: opt.backingPolish !== false });
+      if (stackAsm && stackAsm.vocal) vocal = stackAsm.vocal; else stackAsm = null;
+    } catch (e) { console.warn("Could not put the backing lanes back with the lead:", e); stackAsm = null; }
+  }
+  const stackRef = stackAsm ? { leadReference: stackAsm.leadReference, extras: state.studioStack.extras } : state.studioStack;
   const beat = state.beatBuffer;
   const offset = state.vocalOffset || 0;
 
@@ -706,8 +716,8 @@ async function processAutomix(state, options) {
 
   // Listen first: hot/strained → light path; raw/cracks → smooth path; else full
   const assessment = assessVocalTake(vocal);
-  const _stackEarly = !!(state.studioStack && state.studioStack.leadReference && state.studioStack.extras > 0 &&
-    Math.abs(state.studioStack.leadReference.duration - vocal.duration) < 0.02);
+  const _stackEarly = !!(stackRef && stackRef.leadReference && stackRef.extras > 0 &&
+    Math.abs(stackRef.leadReference.duration - vocal.duration) < 0.02);
   if (_stackEarly && assessment.path === "smooth") { assessment.path = "full"; assessment.rawScore = 0; }   // uneven on purpose: soft intro, lower adlibs
   const balanceMode = (opt.balanceMode || (typeof document !== "undefined" && document.getElementById("mix-balance") && document.getElementById("mix-balance").value) || "balanced");
   if (recipe) {
@@ -728,8 +738,8 @@ async function processAutomix(state, options) {
   // Studio lanes: Studio mode also sent the lead on its own. Then the lanes' levels are deliberate (a soft intro, adlibs set a
   // bit under or over the lead), so nothing here may "even them out": no extra evening for an uneven-looking take, no phrase
   // evening across lanes, and the balance against the beat and the fader ride listen to the LEAD only.
-  const studioStack = (state.studioStack && state.studioStack.leadReference && state.studioStack.extras > 0 &&
-    Math.abs(state.studioStack.leadReference.duration - vocal.duration) < 0.02) ? state.studioStack : null;
+  const studioStack = (stackRef && stackRef.leadReference && stackRef.extras > 0 &&
+    Math.abs(stackRef.leadReference.duration - vocal.duration) < 0.02) ? stackRef : null;
 
   metadata.lowMale = !!(brain && brain.prof && brain.prof.lowMale);
   const first = calculateAutoMixParams(vocal, beat, metadata);
@@ -1026,6 +1036,16 @@ async function processAutomix(state, options) {
       levelOptions = Object.assign({}, levelOptions || {}, { measureChannels: SLv.leadLikeProcessed(refCh, rawCh, vocalChannels, sr, engine.hopPowers) });
       lines.push(`Studio lanes: balanced the lead against the beat and kept your ${studioStack.extras} other lane${studioStack.extras === 1 ? "" : "s"} at the level you set relative to it (no evening between lanes).`);
     }
+  }
+  if (stackAsm) {
+    // say only what happened to THIS take: Autopilot may have skipped the clean-up, the timing or the tuning (a rapped take is not tuned, a take with no grid is not timed)
+    const prepDone = !!state.preparedVocal, tuneDone = !!state.tunedVocal, stemsTuned = tuneDone && stackAsm.stage === "current";
+    const leadDid = [prepDone ? "cleaned up and timed" : "", tuneDone ? "tuned" : ""].filter(Boolean).join(", then ").replace(/, then tuned$/, ", then tuned,");
+    const backDid = [prepDone ? "followed the lead's timing" : "", stemsTuned ? "were tuned one by one" : ""].filter(Boolean).join(" and ");
+    lines.push(leadDid
+      ? "Your lead was " + leadDid + (/,$/.test(leadDid) ? "" : "") + " on its own" + (backDid ? "; your backing lanes " + backDid + " (they were not " + (stemsTuned ? "tuned" : "treated") + " as one blended vocal)." : ", and your backing lanes were left as recorded.")
+      : "Your lead was left as recorded by the clean-up, timing and tuning steps, so your backing lanes were too.");
+    stackAsm.report.forEach((t) => lines.push(t));
   }
 
   const plan = engine.plan(vocalChannels, beatChannels, sr, offset, levelOptions);

@@ -409,6 +409,7 @@
         melody = p.melody && p.melody.buffer ? Object.assign({}, p.melody) : null;
         lanes.length = 0;
         const ap = window.VLStudioAutopilot;
+        const legacyHarm = [];
         (p.lanes || []).forEach((l) => {
             const lane = Object.assign({}, l, { armed: false, clips: [] });
             (l.clips || []).forEach((c) => {
@@ -419,6 +420,7 @@
                 lane.clips.push(clip);
                 if (c.produced && ap && ap.markDone) ap.markDone(clip);
             });
+            if (migrateHarmonyLane(lane, l)) legacyHarm.push(lane);
             lanes.push(lane);
         });
         if (lanes[0]) lanes[0].armed = true;
@@ -430,7 +432,21 @@
             listenToBeat(p.beat && p.beat.keyLabel);
             if (p.beat && p.beat.corrected) { const wait = setInterval(() => { if (beat.info) { clearInterval(wait); setBeatInfo(p.beat.bpm, p.beat.keyLabel); } }, 300); setTimeout(() => clearInterval(wait), 20000); }
         }
-        status("Draft opened");
+        status("Draft opened" + (legacyHarm.length ? " — " + (legacyHarm.length === 1 ? "1 harmony lane was" : legacyHarm.length + " harmony lanes were") + " on “3rd above” when you saved it; it now plays your take as you sang it. The lane has a button to go back." : ""));
+    }
+
+    // v2.40.0: projects saved before v2.39.0 have no `harmonyChosen`. A harmony lane in them was on "3rd above" by default (harmonyDegrees 2), and your own
+    // take was moved up another third on every send. Since v2.39.0 a recorded take is used exactly as you sang it (Auto). In an old project a default and a
+    // choice look the same when the setting is "3rd above", so a lane that has your take is marked (`legacyDegrees`): it plays as sung, SAYS so on the lane,
+    // and one tap brings the old setting back. Any other old setting (same notes, 5th, octave...) can only have been your choice, so it is kept as a choice.
+    function migrateHarmonyLane(lane, saved) {
+        if (lane.type !== "harmony" || Object.prototype.hasOwnProperty.call(saved, "harmonyChosen")) return false;
+        const d = parseInt(saved.harmonyDegrees, 10);
+        if (!isFinite(d)) { lane.harmonyChosen = false; lane.harmonyDegrees = null; return false; }
+        if (d !== 2) { lane.harmonyChosen = true; lane.harmonyDegrees = d; return false; }
+        lane.harmonyChosen = false; lane.harmonyDegrees = null;
+        if (lane.clips.some((c) => c.buffer)) { lane.legacyDegrees = 2; return true; }
+        return false;                                                                  // an empty lane: Auto builds a 3rd above, the same as before
     }
 
     // Works out the beat's tempo, key, style and sections (the same read Autopilot decides from) as soon as a beat is loaded.
@@ -597,6 +613,7 @@
     function setHarmonyDegrees(id, degrees) {
         const l = lanes.find((x) => x.id === id);
         if (!l) return;
+        delete l.legacyDegrees;                                       // choosing anything yourself ends the old-project note
         if (degrees === "auto") {
             l.harmonyChosen = false; l.harmonyDegrees = null;
             renderLanes();
@@ -696,7 +713,12 @@
                     '<div class="lane-harmony-wrap" title="Optional: build a harmony in the song key">' +
                     '<label class="lane-level-label">Harmony</label>' +
                     '<select class="lane-harmony-select" data-act="harmony">' + hOpts + "</select>" +
-                    "</div>";
+                    "</div>" +
+                    (lane.legacyDegrees && own && !lane.harmonyChosen
+                        ? '<div class="lane-legacy-note" role="note"><span>This project was saved when this lane was on <b>3rd above</b>. It now plays your take <b>as you sang it</b> (a harmony you recorded is not moved again).</span>' +
+                          '<span class="lane-legacy-btns"><button type="button" class="lane-legacy-btn" data-act="legacy-restore">Use 3rd above again</button>' +
+                          '<button type="button" class="lane-legacy-btn is-quiet" data-act="legacy-keep">Keep as sung</button></span></div>'
+                        : "");
             }
             let adlibHtml = "";
             if ((lane.type === "adlib" || lane.type === "tag") && window.VLBacking) {
@@ -781,6 +803,9 @@
                 adSel.addEventListener("change", (e) => { lane.adlibStyle = e.target.value; renderLanes(); const ST = window.VLBacking.STYLES; status(lane.name + " look: " + (ST[lane.adlibStyle] || ST.auto).label + (backingOn() ? " — added when you send to Pipeline" : " — Backing polish is off, so nothing is added")); });
                 adSel.addEventListener("click", (e) => e.stopPropagation());
             }
+            const legBack = row.querySelector('[data-act="legacy-restore"]'), legKeep = row.querySelector('[data-act="legacy-keep"]');
+            if (legBack) legBack.addEventListener("click", (e) => { e.stopPropagation(); setHarmonyDegrees(lane.id, lane.legacyDegrees || 2); });
+            if (legKeep) legKeep.addEventListener("click", (e) => { e.stopPropagation(); delete lane.legacyDegrees; renderLanes(); status(lane.name + " harmony: Auto — your take is used as you sang it"); });
             const harmSel = row.querySelector('[data-act="harmony"]');
             if (harmSel) {
                 harmSel.addEventListener("change", (e) => setHarmonyDegrees(lane.id, e.target.value));
@@ -1695,6 +1720,173 @@
         return offline.startRendering();
     }
 
+
+    // ---------------------------------------------------------------------------------------------------------------------------------
+    // v2.40.0: the lead and the backing lanes travel to the Pipeline as SEPARATE vocals.
+    // The Pipeline's vocal is the lead alone, so its analysis, clean-up, timing and tuning listen to one voice. Every other lane goes along as a
+    // stem (full length, on the same timeline, with its level and volume rides already in it); a harmony Studio would BUILD from the lead is
+    // built later, from the tuned lead. `assemble` (below) puts it all back together once the lead and the stems have been through the
+    // Pipeline's steps: harmony bus, adlib looks, one vocal for the mix. backingstack.js does the bookkeeping.
+    // ---------------------------------------------------------------------------------------------------------------------------------
+    async function renderLaneFull(lane, lin, length, sr) {
+        const clips = lane.clips.filter((c) => c.buffer);
+        const nch = clips.some((c) => c.buffer.numberOfChannels > 1) ? 2 : 1;
+        const ctx = new OfflineAudioContext(nch, length, sr);
+        clips.forEach((clip) => {
+            const src = ctx.createBufferSource();
+            src.buffer = clip.buffer;
+            const gain = ctx.createGain();
+            gain.gain.value = lin;
+            if (window.VLAuto && window.VLAuto.has(lane)) window.VLAuto.schedule(gain.gain, lane, lin, Math.max(0, clip.start), clip.start + clip.buffer.duration, Math.max(0, clip.start));
+            src.connect(gain); gain.connect(ctx.destination);
+            src.start(Math.max(0, clip.start));
+        });
+        return ctx.startRendering();
+    }
+    const monoOfBuffer = (buf) => {
+        if (buf.numberOfChannels === 1) return buf.getChannelData(0);
+        const o = new Float32Array(buf.length);
+        for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < o.length; i++) o[i] += d[i] / buf.numberOfChannels; }
+        return o;
+    };
+
+    async function renderSplit(o) {
+        const { active, mainLane, report, mainDb, polish } = o;
+        const BK = window.VLBacking, ap = window.VLStudioAutopilot;
+        const harmNames = { 2: "3rd", 4: "5th", 7: "octave" };
+        const bpm = (beat.info && beat.info.bpm) || beat.bpm || 96;
+        // the Pipeline decodes the lead with its own audio context, so everything is made at that context's rate: the stems then fit the lead exactly
+        const sr = (ensureCtx() && ensureCtx().sampleRate) || o.sr;
+        const mainResolved = resolveLaneGain(mainLane, mainDb);
+        if (mainResolved.key === "mute" || mainResolved.lin <= 0) return null;
+
+        // which lanes go along, and how (own take, or built from the lead later)
+        const metas = []; let harmLayer = 0, adlibEnd = 0;
+        const lineFor = [];
+        for (const lane of active) {
+            if (lane === mainLane) continue;
+            const resolved = resolveLaneGain(lane, mainDb);
+            if (resolved.key === "mute" || resolved.lin <= 0) continue;
+            const degrees = harmonyDegreesFor(lane), isHarm = lane.type === "harmony", isAdlib = lane.type === "adlib" || lane.type === "tag";
+            const clips = lane.clips.filter((c) => c.buffer);
+            const built = !clips.length && degrees > 0;
+            if (!clips.length && !built) continue;
+            let line = lane.name + ": " + resolved.label;
+            if (degrees > 0) line += " · " + (harmNames[degrees] || degrees) + " harmony" + (built ? " from Main" : " from take");
+            else if (isHarm) line += " · your take as you sang it";
+            report.push(line);
+            if (isAdlib && polish) clips.forEach((c) => { adlibEnd = Math.max(adlibEnd, c.start + c.buffer.duration); });
+            metas.push({
+                id: String(lane.id != null ? lane.id : "lane" + metas.length), name: lane.name, lane, role: lane.type, kind: built ? "built" : "recorded", degrees,
+                isHarm, isAdlib, layer: isHarm ? harmLayer++ : 0, gLin: resolved.lin, adlibStyle: lane.adlibStyle || "auto",
+                ownEcho: clips.some((c) => (c.fxLog || []).some((z) => z && /echo|delay/i.test(z.text || ""))),
+                produced: !!(clips.length && ap && ap.isDone && clips.every((c) => ap.isDone(c)))
+            });
+        }
+        if (!metas.length) return null;
+
+        // length: the beat, every clip, and room for the echoes that ring after the last adlib
+        let dur = beat.duration || 0;
+        active.forEach((l) => l.clips.forEach((c) => { dur = Math.max(dur, c.start + c.duration); }));
+        mainLane.clips.forEach((c) => { dur = Math.max(dur, c.start + c.duration); });
+        if (adlibEnd) dur = Math.max(dur, adlibEnd + 2.5);
+        const length = Math.max(1, Math.ceil(dur * sr));
+
+        status("Rendering the lead and your backing lanes…");
+        const leadBuf = await renderLaneFull(mainLane, mainResolved.lin, length, sr);
+        let leadRef = null;
+        try { leadRef = await renderLeadReference(mainLane, length, sr); } catch (e) { console.warn("Lead reference render failed", e); }
+        if (!leadRef) return null;
+        const stems = [];
+        for (const m of metas) {
+            if (m.kind === "built") { stems.push({ id: m.id, name: m.name, role: m.role, kind: "built", degrees: m.degrees, channels: null }); continue; }
+            const buf = await renderLaneFull(m.lane, m.gLin, length, sr);
+            stems.push({ id: m.id, name: m.name, role: m.role, kind: "recorded", degrees: m.degrees, channels: channelsFromBuffer(buf) });
+        }
+
+        // Put the lead and the stems back together (the Pipeline calls this after the lead and the stems went through its steps).
+        //   lead: the lead's final AudioBuffer; stems: [{ id, channels }]; returns { buffer, report }
+        let tuneEng = null; try { if (typeof createTuneEngine === "function") tuneEng = createTuneEngine(); } catch (e) { tuneEng = null; }
+        async function assemble(a) {
+            const lead = a.lead, rep = [], on = !!(BK && backingOn() && a.polish !== false);
+            const say = (t) => { try { if (a.status) a.status(t); else status(t); } catch (e) { /* optional */ } };
+            const items = [];
+            for (const m of metas) {
+                const st = a.stems.find((x) => x.id === m.id);
+                let buf = null, skip = false;
+                if (m.kind === "built") {
+                    // a harmony built FROM THE TUNED LEAD, so it sits on the corrected notes
+                    say("Building the harmony for " + m.name + " from your tuned lead…");
+                    try { buf = await harmonizeBuffer(lead, m.degrees, (f) => say("Building the harmony for " + m.name + "… " + Math.round(f * 100) + "%")); }
+                    catch (err) { console.warn("Harmony build failed", err); rep.push(m.name + ": harmony skipped (" + (err.message || "error") + ")"); skip = true; }
+                    if (skip) continue;
+                } else {
+                    if (!st || !st.channels) continue;
+                    buf = bufferFromChannels(st.channels, lead.sampleRate);
+                    if (m.degrees > 0) {
+                        try { buf = await harmonizeBuffer(buf, m.degrees, (f) => say("Building the harmony for " + m.name + "… " + Math.round(f * 100) + "%")); }
+                        catch (err) { console.warn("Harmony build failed", err); rep.push(m.name + ": harmony skipped, your take was used as sung"); }
+                    }
+                }
+                // a harmony built from the lead has the lead's exact timing and vibrato: make it another singer
+                if (on && m.isHarm && m.kind === "built") {
+                    try { buf = bufferFromChannels(BK.humanize(channelsFromBuffer(buf), buf.sampleRate, { layer: m.layer, seed: 11 + m.layer * 7 }), buf.sampleRate); }
+                    catch (err) { console.warn("Harmony humanize failed", err); }
+                }
+                // adlibs and tags: echo throws on the phrase ends, plus a look (Auto: radio on short spoken ones, chorus on sung ones)
+                if (on && m.isAdlib) {
+                    const style = m.adlibStyle === "auto" && m.ownEcho ? "clean" : m.adlibStyle;
+                    say("Adding the adlib look to " + m.name + "…");
+                    try {
+                        const r = await BK.treatAdlib(channelsFromBuffer(buf), buf.sampleRate, style, { bpm, engine: tuneEng, deps: window.VLFx });
+                        if (r.notes && r.notes.length) { buf = bufferFromChannels(r.channels, buf.sampleRate); rep.push(m.name + ": " + (r.why ? r.why + ": " : "") + r.notes.join(" + ")); }
+                    } catch (err) { console.warn("Adlib look failed", err); }
+                }
+                items.push({ m, buf, gLin: m.kind === "built" ? m.gLin : 1, auto: m.kind === "built" });
+            }
+            const nch = (lead.numberOfChannels > 1 || items.some((it) => it.buf.numberOfChannels > 1)) ? 2 : 1;
+            const outLen = lead.length;
+            const offline = new OfflineAudioContext(nch, outLen, lead.sampleRate);
+            const place = (ctx, buf, gLin, lane, auto) => {
+                const src = ctx.createBufferSource(); src.buffer = buf;
+                const gain = ctx.createGain(); gain.gain.value = gLin;
+                if (auto && window.VLAuto && window.VLAuto.has(lane) && Math.abs(buf.duration - lead.duration) < 0.02) window.VLAuto.schedule(gain.gain, lane, gLin, 0, buf.duration, 0);
+                src.connect(gain); gain.connect(ctx.destination); src.start(0);
+            };
+            place(offline, lead, 1, null, false);
+            const harmItems = items.filter((it) => it.m.isHarm), rest = items.filter((it) => !it.m.isHarm);
+            let busDone = false;
+            if (on && harmItems.length) {
+                say("Gluing the harmonies together…");
+                try {
+                    const busCtx = new OfflineAudioContext(nch, outLen, lead.sampleRate);
+                    harmItems.forEach((it) => place(busCtx, it.buf, it.gLin, it.m.lane, it.auto));
+                    const busBuf = await busCtx.startRendering();
+                    const allProduced = harmItems.every((it) => it.m.produced);
+                    const treated = await BK.treatHarmonyBus(channelsFromBuffer(busBuf).map((c) => Float32Array.from(c)), lead.sampleRate, monoOfBuffer(lead), { roomBelowDb: allProduced ? 20 : 13 }, { deps: window.VLFx });
+                    place(offline, bufferFromChannels(treated.channels, lead.sampleRate), 1, null, false);
+                    treated.notes.forEach((t) => rep.push(t));
+                    busDone = true;
+                } catch (busErr) {
+                    console.warn("Harmony bus failed", busErr);
+                    rep.push("Could not glue the harmonies together (" + (busErr.message || "error") + "), so they went in as they are");
+                }
+            }
+            (busDone ? rest : items).forEach((it) => place(offline, it.buf, it.gLin, it.m.lane, it.auto));
+            const rendered = await offline.startRendering();
+            return { buffer: rendered, report: rep, leadReference: lead };
+        }
+
+        report.push("Your lead goes to the Pipeline alone, so its timing and tuning listen to one voice; your " + metas.length + " backing lane" + (metas.length === 1 ? "" : "s") + " follow it and are put back with it at the mix");
+        const wav = audioBufferToWav(leadBuf);
+        return {
+            file: new File([wav], "VoxloopStudio_lead_" + active.length + "lanes.wav", { type: "audio/wav" }),
+            report,
+            laneCount: active.length,
+            stack: { leadReference: leadRef, extras: metas.length, split: { sr, length, leadSec: leadBuf.length / sr, stems, assemble } }
+        };
+    }
+
     async function renderCompositeVocal() {
         // Include muted-by-mix mute skip; harmony lanes can be empty if they will generate from main
         const active = lanes.filter((l) => {
@@ -1718,6 +1910,15 @@
         const bpm = (beat.info && beat.info.bpm) || beat.bpm || 96;
         let tuneEng = null; try { if (typeof createTuneEngine === "function") tuneEng = createTuneEngine(); } catch (e) { tuneEng = null; }
         const ap = window.VLStudioAutopilot;
+
+        // v2.40.0: with a lead and at least one backing lane, the lead and the backing travel as separate vocals (see renderSplit)
+        const leadIn0 = !!(mainLane && active.includes(mainLane) && mainLane.clips.some((c) => c.buffer));
+        if (leadIn0 && active.some((l) => l !== mainLane)) {
+            try {
+                const sp = await renderSplit({ active, mainLane, sr, report, mainDb, polish });
+                if (sp) return sp;
+            } catch (splitErr) { console.warn("Could not send the lead and the backing separately, mixing them into one vocal as before", splitErr); report.push("Could not keep the lead and the backing apart (" + (splitErr.message || "error") + "), so they were sent as one vocal"); }
+        }
 
         // 1. every clip as it will be heard: harmonies built here, backing looks for adlibs
         const items = []; let harmLayer = 0;

@@ -54,6 +54,7 @@
         "p-limit": '<path ' + S + ' d="M4 6h16"/><path ' + S + ' d="M6 18c1.5 0 1.5-8 3-8s1.5 6 3 6 1.5-5 3-5 1.5 7 3 7"/>',
         "p-imager": '<path ' + S + ' d="M12 5v14M8.5 8.5L5 12l3.5 3.5M15.5 8.5L19 12l-3.5 3.5"/>',
         "p-doubler": '<path ' + S + ' d="M5 8c3 0 3 8 6 8M9 8c3 0 3 8 6 8"/><path ' + S + ' d="M13 8c3 0 3 8 6 8" opacity=".5"/>',
+        "p-chorus": '<path ' + S + ' d="M4 9c2.5-3 5 3 8 0s5.5 3 8 0"/><path ' + S + ' d="M4 15c2.5-3 5 3 8 0s5.5 3 8 0" opacity=".55"/>',
         "p-resonance": '<circle ' + S + ' cx="12" cy="12" r="2.4"/><circle ' + S + ' cx="12" cy="12" r="5.6" opacity=".7"/><circle ' + S + ' cx="12" cy="12" r="8.8" opacity=".4"/>',
         "p-crowd": '<circle cx="7" cy="9" r="2.2" fill="currentColor"/><circle cx="12" cy="8" r="2.4" fill="currentColor"/><circle cx="17" cy="9" r="2.2" fill="currentColor"/><path ' + S + ' d="M3.5 18c.5-3 2-4 3.500-4M8.5 18c.6-3.4 2-4.6 3.500-4.600M20.500 18c-.5-3-2-4-3.500-4M15.500 18c-.6-3.400-2-4.600-3.500-4.600"/>',
         "p-clean": '<path ' + S + ' d="M3 8c2-3 4-3 6 0s4 3 6 0 4-2 6 0M3 16c2-2 4-2 6 0s4 2 6 0 4-1 6 0" opacity=".55"/><path ' + S + ' d="M3 12h18"/>',

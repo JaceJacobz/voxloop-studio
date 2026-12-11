@@ -1818,6 +1818,13 @@ audio { color-scheme: dark; }
 }
 
 .lane-harmony-wrap { display: flex; flex: 1 1 100%; align-items: center; gap: 6px; }
+/* v2.40.0: an old project's "3rd above" harmony lane that now plays your take as sung: say so, and let one tap bring the old setting back */
+.lane-legacy-note { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; margin-top: 2px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--warn) 9%, var(--surface-2)); color: var(--text); font-size: 12px; line-height: 1.4; }
+.lane-legacy-note b { font-weight: 650; }
+.lane-legacy-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.lane-legacy-btn { min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+.lane-legacy-btn.is-quiet { background: transparent; color: var(--text); border-color: var(--line); }
+@media (pointer: coarse) { .lane-legacy-btn { min-height: 40px; } }
 .lane-auto-hint { flex: 1 1 100%; color: var(--muted); font-size: 12px; }
 
 .studio-lane-track {

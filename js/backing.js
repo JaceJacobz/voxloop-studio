@@ -183,6 +183,10 @@
 
     // ---- chorus (wide): three slightly detuned, slightly late copies spread left, centre, right ------------------------
     function chorus(ch, sr, o) {
+        // v2.40.0: with the FX Rack loaded this is the rack's own VL Chorus at its default settings (the same sound, one implementation); the code below is the same
+        // chorus for places the rack is not loaded (the unit tests), and for a call that brings its own settings.
+        const F = root.VLFx || (typeof globalThis !== "undefined" ? globalThis.VLFx : null);
+        if (!o && F && F.util && typeof F.util.chorus === "function") return F.util.chorus(ch, sr, {});
         o = Object.assign({ mix: 0.5, depthMs: 2.4, rates: [0.37, 0.53, 0.71], baseMs: [11, 17, 23], pans: [-0.85, 0, 0.85], seed: 4 }, o || {});
         const m = mono(ch), n = m.length, L = new Float32Array(n), R = new Float32Array(n), r = rng(o.seed);
         const rd = (x, pos) => { const k = Math.floor(pos); if (k < 0 || k >= x.length - 1) return 0; const f = pos - k; return x[k] * (1 - f) + x[k + 1] * f; };

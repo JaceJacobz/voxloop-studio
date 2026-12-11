@@ -65,20 +65,33 @@ function onset(w, t0) { const a = Math.round((t0 - 0.12) * w.sr), b = Math.round
   check('and never a fifth or more above (the old clash)', iv.every((v) => v < 5), 'max ' + Math.max.apply(null, iv).toFixed(1));
   check('the harmony bus says what it did', /under the lead|compressor/.test(harmOn.status) === true || /compressor/.test(harmOn.status), harmOn.status.slice(0, 140));
 
-  // ---- 2. the whole song, polish on and off
-  const full = [await send(p, { backing: true, mute: ['adlib'] }), await send(p, { backing: false, mute: ['adlib'] })];
-  const leadOnly = await send(p, { backing: false, mute: ['harmony', 'adlib'] });
-  const on = full[0].w, off = full[1].w, lw = leadOnly.w, n = Math.min(on.x.length, off.x.length, lw.x.length);
-  const Hon = new Float32Array(n), Hoff = new Float32Array(n); for (let i = 0; i < n; i++) { Hon[i] = on.x[i] - lw.x[i]; Hoff[i] = off.x[i] - lw.x[i]; }
+  // ---- 2. the whole song, polish on and off. (v2.40.0: Studio hands the Pipeline the LEAD alone and the harmony as a stem; the stems are put back
+  //         with the lead at the mix, so the polish is measured on what that step puts together)
+  const sentSong = await send(p, { backing: true, mute: ['adlib'] });
+  const asm = async (polish) => {
+    const r = await p.evaluate(async (polish) => {
+      const f = document.getElementById('vocal-input').files[0], ctx = new AudioContext(), lead = await ctx.decodeAudioData(await f.arrayBuffer());
+      const sp = VLState.studioStack.split, out = await sp.assemble({ lead, stems: sp.stems, polish });
+      const b64 = (a) => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+      return { sr: lead.sampleRate, lead: b64(lead.getChannelData(0)), mix: b64(out.buffer.getChannelData(0)), report: out.report || [], stems: sp.stems.length };
+    }, polish);
+    const f32 = (x) => { const bf = Buffer.from(x, 'base64'); return new Float32Array(bf.buffer, bf.byteOffset, bf.byteLength / 4).slice(); };
+    return { sr: r.sr, lead: f32(r.lead), x: f32(r.mix), report: r.report, stems: r.stems };
+  };
+  const on = await asm(true), off = await asm(false);
+  check('Studio hands over the lead alone and the harmony as one stem', on.stems === 1, 'stems ' + on.stems);
+  const n = Math.min(on.x.length, off.x.length, on.lead.length);
+  const Hon = new Float32Array(n), Hoff = new Float32Array(n); for (let i = 0; i < n; i++) { Hon[i] = on.x[i] - on.lead[i]; Hoff[i] = off.x[i] - off.lead[i]; }
   const sing = truth.lead.filter((x) => x.dur > 0.8).slice(0, 8); let dsum = 0; sing.forEach((x) => { dsum += rmsDb(Hon, on.sr, x.t0 + 0.3, x.t0 + x.dur - 0.2) - rmsDb(Hoff, on.sr, x.t0 + 0.3, x.t0 + x.dur - 0.2); });
   const dAvg = dsum / sing.length;
   check('while the lead sings the harmony bus sits lower than without polish', dAvg < -0.4 && dAvg > -6, dAvg.toFixed(2) + ' dB on average');
   check('the polished song is not hotter than the plain one by more than 2 dB', rmsDb(on.x, on.sr, 8, 30) - rmsDb(off.x, off.sr, 8, 30) < 2);
-  check('the status lists the harmony treatment', /under the lead/.test(full[0].status) && /compressor/.test(full[0].status) && /room/.test(full[0].status), full[0].status.length + ' chars');
-  check('with polish off the status mentions none of it', !/compressor|room/.test(full[1].status));
+  const rep = on.report.join(' | '), repOff = off.report.join(' | ');
+  check('the report lists the harmony treatment', /under the lead/.test(rep) && /compressor/.test(rep) && /room/.test(rep), on.report.length + ' lines');
+  check('with polish off the report mentions none of it', !/compressor|room/.test(repOff));
   const gaps = []; for (let i = 0; i + 1 < truth.harm.length; i++) { const e = truth.harm[i].t0 + truth.harm[i].dur, g = truth.harm[i + 1].t0 - e; if (g > 0.5) gaps.push(e); }
   if (gaps.length) { const tail = gaps.map((e) => rmsDb(Hon, on.sr, e + 0.1, e + 0.35) - rmsDb(Hoff, on.sr, e + 0.1, e + 0.35)); check('the harmonies share a room: their tail rings after a phrase', median(tail) > 12, 'median +' + median(tail).toFixed(0) + ' dB in ' + gaps.length + ' gaps'); }
-  check('the lead reference travels with the composite', full[0].stack === 2 || full[0].stack === 1, 'extras ' + full[0].stack);
+  check('the lead reference travels with the hand-over', sentSong.stack === 1, 'extras ' + sentSong.stack);
   await p.close();
 
   // ---- 3. adlibs

@@ -463,11 +463,22 @@ function createPrepEngine(tune) {
         const { sr, options } = args;
         let channels = args.channels;
         const report = [], stats = {};
+        // v2.40.0: Studio's backing lanes (stems) ride along. The LEAD alone decides what is done (its noise, its speed, its syllables); every
+        // stem gets the same clean-up and the SAME time map, so a harmony stays exactly where the lead is. Each stem is one voice, so it is
+        // denoised and warped on its own.
+        let stems = args.stems && args.stems.length ? args.stems.map((s) => ({ id: s.id, channels: s.channels })) : null;
+        const warpStems = (anchors) => {
+            if (!stems) return;
+            stems = stems.map((s) => { const m = tune.mixDown(s.channels); return { id: s.id, channels: tune.applyWarp(s.channels, m, sr, tune.trackClean(m, sr), anchors) }; });
+        };
 
         if (options.denoise) {
             progress(0.1, "Measuring the background noise");
             const d = createDenoiseEngine().process(channels, sr, { maxReductionDb: 7, pauseReductionDb: 12, oversubtract: 1.25, cleanBelowDb: -55, cleanGapDb: 38 });
             stats.denoise = { applied: d.applied, noiseDb: d.noiseDb, reductionDb: d.reductionDb, reason: d.reason };
+            if (d.applied && stems) {
+                stems = stems.map((s) => { const e = createDenoiseEngine().process(s.channels, sr, { maxReductionDb: 7, pauseReductionDb: 12, oversubtract: 1.25, cleanBelowDb: -55, cleanGapDb: 38 }); return { id: s.id, channels: e.applied ? e.channels : s.channels }; });
+            }
             if (d.applied) {
                 channels = d.channels;
                 report.push(`Noise cleanup: the quiet parts between lines are about ${d.reductionDb.toFixed(0)} dB quieter. Under the voice it is kept gentle on purpose, because heavy denoise there adds static.`);
@@ -494,6 +505,7 @@ function createPrepEngine(tune) {
                     const anchors = { tIn: [0, t0, n0], tOut: [0, t0, t0 + Math.round((n0 - t0) * est.ratio)] };
                     progress(0.4, "Fitting the speed to the beat");
                     channels = tune.applyWarp(channels, mono0, sr, tune.trackClean(mono0, sr), anchors);
+                    warpStems(anchors);
                     report.push(`The singer was ${est.ratio < 1 ? "slower" : "faster"} than the beat (about ${est.bpm.toFixed(1)} BPM against ${args.bpm.toFixed(1)}), ` +
                         `so the whole vocal was ${est.ratio < 1 ? "sped up" : "slowed down"} by ${Math.abs((1 - est.ratio) * 100).toFixed(1)}% to fit. Pitch is unchanged.`);
                 }
@@ -524,6 +536,7 @@ function createPrepEngine(tune) {
                     progress(0.7, "Re-timing");
                     const track = tune.trackClean(mono, sr);
                     channels = tune.applyWarp(channels, mono, sr, track, plan.anchors);
+                    warpStems(plan.anchors);
                     report.push(
                         `Tightened ${plan.snapped} of ${plan.onsets} syllable starts toward the beat grid ` +
                         `(${grid.bpm.toFixed(1)} BPM, 16th notes). The typical slip of ${plan.medianBeforeMs.toFixed(0)} ms ` +
@@ -534,7 +547,7 @@ function createPrepEngine(tune) {
         }
 
         progress(1, "Done");
-        return { channels, report, stats };
+        return { channels, report, stats, stems };
     }
 
     return { onsetEnvelope, findGrid, findOnsets, planTiming, estimateVocalTempo, process };
@@ -565,7 +578,9 @@ function runPrepJob(job, onProgress) {
                 "self.onmessage = function (e) {\n" +
                 "  try {\n" +
                 "    const r = __prep.process(e.data, function (f, l) { self.postMessage({ progress: f, label: l }); });\n" +
-                "    self.postMessage({ result: r }, r.channels.map(function (c) { return c.buffer; }));\n" +
+                "    const t = r.channels.map(function (c) { return c.buffer; });\n" +
+                "    (r.stems || []).forEach(function (s) { s.channels.forEach(function (c) { t.push(c.buffer); }); });\n" +
+                "    self.postMessage({ result: r }, t);\n" +
                 "  } catch (err) { self.postMessage({ error: String(err && err.stack || err) }); }\n" +
                 "};";
 
@@ -580,7 +595,9 @@ function runPrepJob(job, onProgress) {
             };
             worker.onerror = (event) => { URL.revokeObjectURL(url); worker.terminate(); reject(new Error(event.message || "Clean-up worker failed.")); };
 
-            worker.postMessage(job, job.channels.map(c => c.buffer).concat(job.beatMono ? [job.beatMono.buffer] : []));
+            const sent = job.channels.map(c => c.buffer).concat(job.beatMono ? [job.beatMono.buffer] : []);
+            (job.stems || []).forEach(s => s.channels.forEach(c => sent.push(c.buffer)));
+            worker.postMessage(job, sent);
 
         } catch (error) {
             here();
@@ -725,9 +742,17 @@ if (typeof document !== "undefined") document.addEventListener("DOMContentLoaded
             for (let c = 0; c < beat.numberOfChannels; c++) { const d = beat.getChannelData(c); for (let i = 0; i < secs; i++) beatMono[i] += d[i] / beat.numberOfChannels; }
         }
 
+        // Studio's backing lanes go through the same clean-up as the lead, on the lead's time map (copies: the originals stay for a re-run)
+        let stemsIn = null;
+        const Stack = window.VLStack;
+        if (Stack && Stack.activeFor(S)) {
+            const list = Stack.recorded(Stack.stemsFor(S, vocal) || []);
+            if (list.length) stemsIn = list.map(s => ({ id: s.id, channels: s.channels.map(c => Float32Array.from(c)) }));
+        }
+
         try {
             const result = await runPrepJob({
-                channels, sr: vocal.sampleRate, beatMono,
+                channels, sr: vocal.sampleRate, beatMono, stems: stemsIn,
                 bpm: (S._prepBpm || S.beatBpm || null), offsetSec: S.vocalOffset || 0,
                 options: { denoise: denoiseBox.checked, timing: timingBox.checked, tempo: tempoBox.checked }
             }, (f, label) => { status.textContent = `${label}… ${Math.round(f * 100)}%`; });
@@ -738,6 +763,11 @@ if (typeof document !== "undefined") document.addEventListener("DOMContentLoaded
             const changed = result.channels[0] !== channels[0] && (result.stats.denoise && result.stats.denoise.applied || result.stats.tempo && result.stats.tempo.applied || result.stats.timing && result.stats.timing.applied);
             after = changed ? buffer : null;
             S.preparedVocal = after;
+            if (after && stemsIn && result.stems) {                     // the stems that belong to this version of the lead
+                const byId = {}; result.stems.forEach(x => { byId[x.id] = x.channels; });
+                Stack.prepared(S, S.vocalBuffer, after, byId);
+                result.report.push(`Your ${stemsIn.length} backing lane${stemsIn.length === 1 ? "" : "s"} got the same clean-up and the same timing as the lead, so they stay with it.`);
+            }
 
             result.report.forEach(line => { const li = document.createElement("li"); li.textContent = line; reportList.appendChild(li); });
             compare.classList.toggle("hidden", !after);

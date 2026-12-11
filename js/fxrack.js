@@ -222,6 +222,7 @@
         ["Hand-fix notes (blob editor)", () => [chainItem("pitchedit")], "Open the Pitch editor tab and drag a note blob up or down."],
         ["Radio-ready lead", () => { const e = chainItem("eq", "Clean-up"), c = chainItem("comp", "Gentle level"), d = chainItem("deess", "Gentle"), r = chainItem("reverb", "Vocal plate"); return [d, e, c, r]; }, "A safe all-round chain: clean-up, de-ess, level, a little space."],
         ["Chorus doubs (wide doubled vocal)", () => [chainItem("doubler"), chainItem("imager", "Doubled lead width")], "Select a chorus line. Makes it sound doubled and wide."],
+        ["Chorus (moving, wide)", () => [chainItem("chorus")], "Select a backing line or an adlib. Copies that drift a little, spread left and right."],
         ["Rich hall reverb", () => [chainItem("reverb", "Rich hall")], "Long hall with the lows and harsh highs of the reverb trimmed."],
         ["Slow stereo movement (headphones)", () => [chainItem("orbit")], "Listen on headphones. The voice drifts slowly around you."],
         ["Crowd response", () => [chainItem("crowd")], "Select a short phrase to be 'sung back' by a crowd."],
