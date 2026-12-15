@@ -78,7 +78,7 @@
             if (haveRef) {
                 try {
                     const lim = Object.assign({}, ref.limits || {}, { maxLowCutDb: L.lowCapDb - used.low, maxMudCutDb: L.mudCapDb - used.mud });
-                    const r = MR.review(chs, sr, { reference: ref.beat, referenceSr: ref.sr || sr, activity: ref.activity || null, limits: lim });
+                    const r = MR.review(chs, sr, { reference: ref.beat, referenceSr: ref.sr || sr, activity: ref.activity || null, limits: lim, genreId: (ref.brain && (ref.brain.genreId || (ref.brain.genre && ref.brain.genre.genreId))) || null });
                     lastReview = r;
                     r.fixes.forEach((id) => { rec.found.push(id); rec.did.push(id); });
                     if (r.heard && r.heard.cuts) { used.low += r.heard.cuts.lowDb || 0; used.mud += r.heard.cuts.mudDb || 0; }

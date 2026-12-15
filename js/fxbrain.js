@@ -273,7 +273,7 @@
         out.eq = null;
         const eng = engine();
         yield;
-        if (eng) { try { const meas = eng.bandSpectrumSteps ? yield* eng.bandSpectrumSteps(ch, sr) : eng.bandSpectrum(ch, sr); if (meas) out.eq = eng.planEq(meas, { quietTake: out.levelDb < -30 }, sr); } catch (e) { out.eq = null; } }
+        if (eng) { try { const meas = eng.bandSpectrumSteps ? yield* eng.bandSpectrumSteps(ch, sr) : eng.bandSpectrum(ch, sr); if (meas) out.eq = eng.planEq(meas, { quietTake: out.levelDb < -30, toneDoctor: true }, sr); } catch (e) { out.eq = null; } }
         yield;
         try { out.bands = bandProfile(ch, sr, 120); } catch (e) { out.bands = null; }
         return out;
@@ -510,7 +510,9 @@
             // v2.37.0: a low voice's body lives at 200-800 Hz; the one tone target reads it as too much. Cuts there are limited to 1.5 dB,
             // and a busy beat around 300 Hz does not carve more out of it (a cover has the original singer in the beat).
             const lowVoice = !!prof.lowMale;
-            if (lowVoice) [200, 320, 500, 800].forEach((f) => { if (by[f] < -1.5) by[f] = -1.5; });
+            const tone = plan.tone || null, fBoxy = tone ? tone.faultBoxy : 0, fHiss = tone ? tone.faultHiss : 0;
+            const lowFloor = -(1.5 + 2.0 * fBoxy);                  // a boxy + dull + hissy take is a recording fault, not a baritone's body
+            if (lowVoice) [200, 320, 500, 800].forEach((f) => { if (by[f] < lowFloor) by[f] = lowFloor; });
             const mud = [200, 320, 500].reduce((a, f) => (by[f] < a.g ? { f, g: by[f] } : a), { f: 320, g: 0 });
             let mudG = mud.g, mudF = mud.f;
             // the beat is crowded in the low-mids: carve a little more out of the vocal
@@ -528,14 +530,17 @@
             pres = Math.min(pres, 2.2);
             if (gentle && pres > 1) pres = 1;
             if (Math.abs(pres) >= 0.8) { eqOver.presG = r05(pres); if (vh) eqOver.presF = vh.presHz; if (pres > 0 && !presMask) why.push("adds clarity"); if (pres < 0) why.push("takes the edge off harshness"); say(false, pres > 0 ? "A little dull in the presence area, so the words may get lost." : "Slightly harsh around 3 kHz."); }
-            const oth = [800, 1300, 2000, 5000, 8000].reduce((a, f) => (Math.abs(by[f]) > Math.abs(a.g) ? { f, g: by[f] } : a), { f: 1300, g: 0 });
+            // hiss: a bell at 5.5 kHz (the EQ bell reaches 5 kHz at most) plus the air shelf, only when the take was diagnosed as a recording fault
+            const hissCut = fHiss > 0 ? Math.min(by[5000] || 0, by[8000] || 0) : 0;
+            if (hissCut <= -1.5) { eqOver.midF = 5500; eqOver.midG = r05(hissCut * 0.8); why.push("turns down the hiss above 5 kHz"); say(false, "Hissy on top (about " + tone.hissDb.toFixed(0) + " dB more than a clean take)."); }
+            const oth = (hissCut <= -1.5 ? [] : [800, 1300, 2000, 5000, 8000]).reduce((a, f) => (Math.abs(by[f]) > Math.abs(a.g) ? { f, g: by[f] } : a), { f: 1300, g: 0 });
             if (Math.abs(oth.g) >= 1.2) { eqOver.midF = oth.f; eqOver.midG = r05(oth.g); eqOver.midQ = 1; why.push((oth.g < 0 ? "dips " : "lifts ") + oth.f + " Hz"); }
             let air = plan.shelf.gainDb;
             // dark beat = voice can sparkle more; bright beat or a noisy take = keep the top gentle
             air += mapc(B.bright, 0.3, 0.0, 0, 0.8) - mapc(B.bright, 0.6, 1, 0, 1.2);
             if (gentle) air = Math.min(air, 0.5);
             if (vh && !vh.airSafe) air = Math.min(air, 0);                       // a breathy voice already has plenty of top end
-            air = clamp(air, -2, 2);
+            air = clamp(air, -2 - 1.5 * fHiss, 2);
             if (Math.abs(air) >= 0.8) { eqOver.air = r05(air); why.push(air > 0 ? "adds air" + (B.bright < 0.4 ? " (the beat is dark, so there's room on top)" : "") : "softens the top because the beat is already bright"); say(false, air > 0 ? "The top end is a bit closed in." : "The beat is bright, so the voice's top end needs to sit back."); }
             if (!why.length || (why.length === 1 && eqOver.hp)) say(true, "Tone is balanced for this beat.");
         }

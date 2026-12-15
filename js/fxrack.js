@@ -222,7 +222,6 @@
         ["Hand-fix notes (blob editor)", () => [chainItem("pitchedit")], "Open the Pitch editor tab and drag a note blob up or down."],
         ["Radio-ready lead", () => { const e = chainItem("eq", "Clean-up"), c = chainItem("comp", "Gentle level"), d = chainItem("deess", "Gentle"), r = chainItem("reverb", "Vocal plate"); return [d, e, c, r]; }, "A safe all-round chain: clean-up, de-ess, level, a little space."],
         ["Chorus doubs (wide doubled vocal)", () => [chainItem("doubler"), chainItem("imager", "Doubled lead width")], "Select a chorus line. Makes it sound doubled and wide."],
-        ["Chorus (moving, wide)", () => [chainItem("chorus")], "Select a backing line or an adlib. Copies that drift a little, spread left and right."],
         ["Rich hall reverb", () => [chainItem("reverb", "Rich hall")], "Long hall with the lows and harsh highs of the reverb trimmed."],
         ["Slow stereo movement (headphones)", () => [chainItem("orbit")], "Listen on headphones. The voice drifts slowly around you."],
         ["Crowd response", () => [chainItem("crowd")], "Select a short phrase to be 'sung back' by a crowd."],
@@ -712,6 +711,8 @@
             fl.map((f) => '<label class="fx-chk"><input type="checkbox" data-flav="' + f[0] + '"' + (st.flavors[f[0]] ? " checked" : "") + "> " + f[1] + "</label>").join("") +
             '<div class="fx-intens"><span>How much:</span><div class="fx-seg" id="fx-intens" role="group" aria-label="How much">' + [["subtle", "Subtle"], ["normal", "Normal"], ["lots", "Lots"]].map((i) => '<button type="button" data-int="' + i[0] + '" class="' + (st.intensity === i[0] ? "is-on" : "") + '">' + i[1] + "</button>").join("") + "</div></div></details>" +
             '<label class="fx-ap-row"><input type="checkbox" id="fx-ap"' + (apOn() ? " checked" : "") + '> <span><b>Autopilot</b>: produce my vocals automatically when I send the mix to Pipeline</span></label>' +
+            '<label class="fx-ap-row"><input type="checkbox" id="fx-ap-tune"' + (apPrefs().tune !== false ? " checked" : "") + '> <span><b>Tune in Studio</b>: let Autopilot pitch-correct takes it hears as sung (turn off to tune only in the Pipeline, where you choose how much and which parts)</span></label>' +
+            '<label class="fx-ap-row"><input type="checkbox" id="fx-ap-guard"' + (apPrefs().guard !== false ? " checked" : "") + '> <span><b>Tune guard</b>: listen back to each tuned take and ease the tuning off if it made the take sound robotic</span></label>' +
             '<label class="fx-ap-row"><input type="checkbox" id="fx-bk"' + (window.VLDAW && window.VLDAW.backing && window.VLDAW.backing.on ? " checked" : "") + '> <span><b>Backing polish</b>: glue harmonies under the lead (shared compressor and room, ducking) and give adlibs echo throws and a look, when I send the mix to Pipeline</span></label>' +
                         '<div class="fx-intens"><span>Voice:</span><div class="fx-seg" id="fx-voice" role="group" aria-label="Voice type (Auto detects it; tap to correct it)">' + [["auto", "Auto"], ["sung", "Sung"], ["rapped", "Rapped"], ["low", "Low"], ["mid", "Mid"], ["high", "High"]].map((i) => '<button type="button" data-vc="' + i[0] + '" class="' + ((i[0] === "auto" && !st.voice) || (st.voice && (st.voice.delivery === i[0] || st.voice.range === i[0])) ? "is-on" : "") + '">' + i[1] + "</button>").join("") + "</div></div>" +
             policyHtml() +
@@ -723,6 +724,8 @@
         $$("[data-flav]", body).forEach((c) => c.addEventListener("change", () => { st.flavors[c.dataset.flav] = c.checked; }));
         $$("#fx-intens [data-int]", body).forEach((b) => b.addEventListener("click", () => { st.intensity = b.dataset.int; $$("#fx-intens button", body).forEach((x) => x.classList.toggle("is-on", x === b)); }));
         const apBox = $("#fx-ap"); if (apBox) apBox.addEventListener("change", () => apSet(apBox.checked));
+        const apT = $("#fx-ap-tune"); if (apT) apT.addEventListener("change", () => apPref("tune", apT.checked));
+        const apG = $("#fx-ap-guard"); if (apG) apG.addEventListener("change", () => apPref("guard", apG.checked));
         const bkBox = $("#fx-bk"); if (bkBox) bkBox.addEventListener("change", () => { if (window.VLDAW && window.VLDAW.backing) window.VLDAW.backing.set(bkBox.checked); });
                 $$("#fx-voice [data-vc]", body).forEach((b) => b.addEventListener("click", () => {
             const k = b.dataset.vc, v = Object.assign({}, st.voice || {});
@@ -831,6 +834,10 @@
     }
 
     // ext: when Autopilot drives, it hands over its job (one bar, one Cancel) and the share of the bar this step fills
+    // ---- Song Doctor helpers (v2.41.0)
+    const doctorLog = [];
+    const KEY_SCALES = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10], dorian: [0, 2, 3, 5, 7, 9, 10], mixolydian: [0, 2, 4, 5, 7, 9, 10], lydian: [0, 2, 4, 6, 7, 9, 11], phrygian: [0, 1, 3, 5, 7, 8, 10] };
+    function keyPcs(key) { if (!key || key.rootPc == null || !KEY_SCALES[key.scale]) return null; return KEY_SCALES[key.scale].map((x) => (x + key.rootPc) % 12); }
     async function applyPlan(ext) {
         const todo = st.plan.lanes.filter((e) => e.include && (e.chain.length || e.extra.length || (e.parts && e.parts.length) || e.levelRel != null));
         if (!todo.length) { status("Nothing to apply"); return; }
@@ -850,11 +857,36 @@
             // run a chain on a whole clip, then the extras on parts of it (the pieces are baked into the clip, so Undo works).
             // `abortable`: Cancel may stop the main chain between its plugins; nothing is baked until the chain is finished, so the clip is then untouched.
             // (Once the main chain is baked, the extras on that clip are finished, so a clip is never left half done.)
+            // Song Doctor: the tuning is checked by LISTENING BACK to what it did. A natural voice is almost never perfectly still AND on a
+            // note; a take the tuner made that way sounds robotic, so the tuning is eased off (then taken off) and the take is re-produced.
+            // With "Tune in Studio" off the tuning is not applied here at all (the Pipeline's Tune step does it, with your choices).
+            const SD = window.VLSongDoctor, prefs = apPrefs();
+            const guardedRun = async (clip, seg, chain0, env, who) => {
+                let chain = chain0, note = "";
+                if (prefs.tune === false && SD && SD.hasTune(chain)) { chain = SD.relaxChain(chain, "drop"); note = " (tuning left to the Pipeline)"; }
+                let r = await Fx.runChain(seg.channels, seg.sr, chain, env);
+                if (SD && prefs.guard !== false && SD.hasTune(chain)) {
+                    try {
+                        const pcs = keyPcs(env && env.key), score = (ch) => SD.robotScore(ch[0], seg.sr, { pcs });
+                        const before = score(seg.channels);
+                        let after = score(r.channels), v = SD.judgeTune(before, after), level = "keep";
+                        if (v.action === "soften") {
+                            const c2 = SD.relaxChain(chain, "soften"), r2 = await Fx.runChain(seg.channels, seg.sr, c2, env), a2 = score(r2.channels), v2 = SD.judgeTune(before, a2);
+                            if (v2.action === "keep") { chain = c2; r = r2; level = "soften"; v.why += " Now " + Math.round(a2.flatShare * 100) + "%."; }
+                            else v = Object.assign({}, v, { action: "drop" });
+                        }
+                        if (v.action === "drop") { const c3 = SD.relaxChain(chain0, "drop"); r = await Fx.runChain(seg.channels, seg.sr, c3, env); chain = c3; level = "drop"; }
+                        if (level !== "keep") note += " (tuning " + (level === "drop" ? "taken off" : "eased off") + ": it was making the take robotic)";
+                        doctorLog.push({ lane: who, level, why: v.why, flatBefore: before ? before.flatShare : null, flatAfter: after ? after.flatShare : null });
+                    } catch (e) { console.warn("tune guard", e); }
+                }
+                return { r, chain, note };
+            };
             const produceOne = async (clip, chain, extra, who, abortable) => {
                 if (chain.length) {
                     const seg = segAudio(clip, 0, clip.duration);
-                    const r = await Fx.runChain(seg.channels, seg.sr, chain, abortable ? Object.assign({}, runEnv, { signal: sig }) : runEnv);
-                    bake(clip, 0, seg.s1, r.channels, seg.sr, "Auto: " + chain.filter((c) => !c.bypass).map((c) => Fx.P[c.type].name).join(" + "));
+                    const g = await guardedRun(clip, seg, chain, abortable ? Object.assign({}, runEnv, { signal: sig }) : runEnv, who);
+                    bake(clip, 0, seg.s1, g.r.channels, seg.sr, "Auto: " + g.chain.filter((c) => !c.bypass).map((c) => Fx.P[c.type].name).join(" + ") + g.note);
                 }
                 for (const z of extra) {
                     say("Adding " + z.label.toLowerCase() + " on " + who + "…");
@@ -891,8 +923,8 @@
                         for (const part of e.parts) {
                             if (!part.chain.length) continue;
                             const seg = segAudio(f.clip, part.start, part.end);
-                            const r = await Fx.runChain(seg.channels, seg.sr, part.chain, runEnv);
-                            bake(f.clip, seg.s0, seg.s1 - seg.s0, r.channels, seg.sr, "Auto (" + part.label.toLowerCase() + "): " + part.chain.map((c) => Fx.P[c.type].name).join(" + "));
+                            const g = await guardedRun(f.clip, seg, part.chain, runEnv, e.laneName);
+                            bake(f.clip, seg.s0, seg.s1 - seg.s0, g.r.channels, seg.sr, "Auto (" + part.label.toLowerCase() + "): " + g.chain.map((c) => Fx.P[c.type].name).join(" + ") + g.note);
                         }
                     }
                 } else {
@@ -915,6 +947,7 @@
                 }
             }
             refreshDaw(); afterRender();
+            if (window.VLAutosave && window.VLAutosave.touch) window.VLAutosave.touch();     // the produced audio must reach the autosave (see autosave.js)
             status("Auto-produce done on " + done + " clip" + (done === 1 ? "" : "s") + (splitInto ? " (" + splitInto + " cut into parts that sound different)" : "") + ". Select a clip to fine-tune or undo.");
             st.plan = null; st.out = null; st.pitch = null;
             renderAuto();
@@ -936,10 +969,94 @@
     // Everything it does is baked into the clip like a manual Auto-produce, so it can be undone from the clip.
     function apPrefs() { try { return JSON.parse(localStorage.getItem("vl-autopilot") || "{}"); } catch (e) { return {}; } }
     function apOn() { return apPrefs().studio !== false; }
+    function apPref(k, v) { const p = apPrefs(); p[k] = !!v; try { localStorage.setItem("vl-autopilot", JSON.stringify(p)); } catch (e) { /* private mode */ } }
     function apSet(v) { const p = apPrefs(); p.studio = !!v; try { localStorage.setItem("vl-autopilot", JSON.stringify(p)); } catch (e) { /* private mode */ } }
     const apDone = new WeakSet(); let apBusy = false;
     // Autopilot no longer polls. It runs once, from "Send mix to Pipeline" (daw.js awaits VLStudioAutopilot.runNow()),
     // so recording or importing a lane never triggers a production pass by itself.
+    // ---- Doctor pass (v2.42.0): after Autopilot has produced the takes, judge every LEAD take against what a vocal should sound like over this beat
+    // The v2.40.0 take match copied the cleanest take, which is only right when that take is itself good. Now each lead take is measured against a
+    // per-style target (tone, loudness over the beat, dynamics, noise), faults are named, and the takes are pulled toward that target and toward each
+    // other (the further they all are from the target, the more the target is trusted). Tone faults, hum, rumble and offset are corrected in the VL
+    // Match step; noise, clipping, squashed or very uneven takes are REPORTED, not claimed as fixed. A corrected take keeps its level, and finally the
+    // lead takes' loudness OVER THE BEAT is brought together (a lane trim) so one singer does not sit several dB hotter than the other in the mix.
+    const VOB_OFFSET_DB = 0;      // (unused for the lane balance: see the comment in the balance step)
+    async function apDoctorPass() {
+        const eng = window.VLStudio && window.VLStudio.engine, SD = window.VLSongDoctor, SL = window.VLStudioLevels;
+        if (!eng || !SD || !SD.planTakes || !Fx.P.match || !SL) return null;
+        const mains = lanes().filter((l) => l.type === "main" && l.clips.some((c) => c.buffer));
+        if (!mains.length) return null;
+        const bi = (beat() && beat().info) || {}, target = SD.targetFor(bi.genreId || "universal", eng.TARGET_DB, eng.BAND_CENTRES, VOB_OFFSET_DB);
+        const lvl = (l, orig) => SL.activeLevel(l.clips.filter((c) => c.buffer).map((c) => ({ data: (orig && c.original ? c.original.buffer : c.buffer).getChannelData(0), sr: c.buffer.sampleRate })));
+        const catCh = (l) => { let n = 0; const parts = []; l.clips.forEach((c) => { if (c.buffer) { const d = c.buffer.getChannelData(0); parts.push(d); n += d.length; } }); const out = new Float32Array(n); let k = 0; parts.forEach((d) => { out.set(d, k); k += d.length; }); return out; };
+        const timeline = (l, sr) => { let end = 0; l.clips.forEach((c) => { if (c.buffer) end = Math.max(end, c.start + c.buffer.duration); }); const out = new Float32Array(Math.ceil(end * sr) + 1); l.clips.forEach((c) => { if (!c.buffer) return; const d = c.buffer.getChannelData(0), o = Math.floor(c.start * sr); for (let i = 0; i < d.length && o + i < out.length; i++) out[o + i] += d[i]; }); return out; };
+        const takes = [];
+        for (const l of mains) {
+            const sr = l.clips[0].buffer.sampleRate, x = catCh(l), meas = eng.bandSpectrum([x], sr);
+            if (!meas) continue;
+            const stats = SD.takeStats(x, sr), dev = SD.deviation(meas, target.toneDb, eng.BAND_CENTRES), faults = SD.diagnose(stats, dev, eng.BAND_CENTRES, target);
+            takes.push({ id: l.name, lane: l, sr, devDb: dev, stats, faults, secs: stats ? stats.activeSec : l.clips.reduce((t, c) => t + (c.buffer ? c.buffer.duration : 0), 0), before: lvl(l, false), orig: lvl(l, true) });
+        }
+        if (!takes.length) return null;
+        const plans = SD.planTakes(takes, { centres: eng.BAND_CENTRES }), report = { style: target.id, styleLabel: target.label, target: { voiceOverBeatDb: target.voiceOverBeatDb, source: target.source }, lanes: [] };
+        const hasTone = (t) => t.faults.some((f) => f.fix && f.fix.kind === "tone");
+        for (let i = 0; i < takes.length; i++) {
+            const t = takes[i], plan = plans[i], params = Object.assign({ amount: 100 }, plan.gains);
+            const hum = t.faults.find((f) => f.id === "hum"), hp = t.faults.filter((f) => f.fix && f.fix.kind === "hp").reduce((m, f) => Math.max(m, f.fix.hz), 0);
+            if (hum) params.hum = hum.fix.hz; if (hp) params.hp = hp;
+            const entry = { lane: t.id, faults: t.faults.map((f) => ({ id: f.id, label: f.label, severity: +f.severity.toFixed(2), value: f.value, unit: f.unit, corrected: !!f.fix, note: f.note || null })), quality: +plan.quality.toFixed(2), trustTarget: +plan.alpha.toFixed(2), worstDb: +plan.worstDb.toFixed(1), done: false };
+            if (plan.needed || params.hum || params.hp) {
+                const bits = []; if (plan.needed) bits.push("tone moved toward the " + target.label + " target"); if (params.hum) bits.push(params.hum + " Hz hum notched"); if (params.hp) bits.push("high-passed at " + params.hp + " Hz");
+                for (const c of t.lane.clips) {
+                    if (!c.buffer) continue;
+                    const chs = []; for (let k = 0; k < c.buffer.numberOfChannels; k++) chs.push(c.buffer.getChannelData(k));
+                    const r = await Fx.P.match.process(chs, c.buffer.sampleRate, params);
+                    bake(c, 0, c.buffer.length, r.channels, c.buffer.sampleRate, "Auto: VL Match (" + bits.join(", ") + ")", { match: plan.gains });
+                }
+                entry.done = true; entry.gains = plan.gains; entry.also = bits.slice(plan.needed ? 1 : 0);
+            }
+            report.lanes.push(entry);
+        }
+        // A tone fix must not make a take quieter. Producing a take lowers its level by about the same amount on every take without tone faults;
+        // cutting energy from a faulty take lowered it about 4 dB MORE, which moved the other lanes (they are levelled against the lead). Bring each
+        // faulty take back to the change the others got; a take only touched by this pass goes back to the level it had.
+        let tsum = 0, wsum = 0; takes.filter((t) => !hasTone(t)).forEach((t) => { if (t.before.db > -100 && t.orig.db > -100) { tsum += (t.before.db - t.orig.db) * t.secs; wsum += t.secs; } });
+        const typical = wsum ? tsum / wsum : null;
+        for (let i = 0; i < takes.length; i++) {
+            const t = takes[i]; if (!report.lanes[i].done && !hasTone(t)) continue;
+            const now = lvl(t.lane, false); if (now.db <= -100 || t.orig.db <= -100) continue;
+            const goal = hasTone(t) && typical != null ? t.orig.db + typical : t.before.db, comp = Math.max(-6, Math.min(6, goal - now.db));
+            if (Math.abs(comp) < 0.5) continue;
+            const k = Math.pow(10, comp / 20);
+            for (const c of t.lane.clips) {
+                if (!c.buffer) continue;
+                const out = []; for (let ch = 0; ch < c.buffer.numberOfChannels; ch++) { const d = c.buffer.getChannelData(ch), o = new Float32Array(d.length); for (let n = 0; n < d.length; n++) o[n] = d[n] * k; out.push(o); }
+                bake(c, 0, c.buffer.length, out, c.buffer.sampleRate, "Auto: level kept (" + (comp >= 0 ? "+" : "") + comp.toFixed(1) + " dB) so the tone fix does not make this take quieter", { levelKeptDb: comp });
+            }
+            report.lanes[i].levelKeptDb = +comp.toFixed(1);
+        }
+        // Balance: loudness OVER THE BEAT of each lead take, brought together inside the style's window
+        const bb = beat() && beat().buffer, api = window.VLDAW && window.VLDAW.api;
+        if (bb && api && api.laneGain) {
+            const bch = bb.getChannelData(0), vo = [];
+            takes.forEach((t, i) => {
+                t.lane.beatTrimDb = 0;
+                if (t.sr !== bb.sampleRate) return;
+                const v = SD.voiceOverBeatDb(timeline(t.lane, t.sr), bch, t.sr); if (!v) return;
+                const g = api.laneGain(t.lane), gdb = g && g.db != null ? g.db : 0;
+                vo.push({ id: t.id, vobDb: v.vobDb + gdb, secs: t.secs, lane: t.lane, idx: i, rawDb: v.vobDb, gainDb: gdb });
+            });
+            if (vo.length >= 2) {
+                // Only the RELATIVE balance is meaningful here: the Pipeline's mix raises the whole vocal by an amount that is not known yet (lane-level voice-over-beat
+                // reads about -1 dB on a song that ends at +8), so the style's loudness window (finished-mix terms) is used later, by the producer check, not now.
+                const bp = SD.planBalance(vo, null);
+                vo.forEach((x) => { const trim = bp.trims[x.id] || 0; x.lane.beatTrimDb = trim; Object.assign(report.lanes[x.idx], { overBeatDb: +x.vobDb.toFixed(1), balanceTrimDb: trim }); });
+                report.balance = { refDb: +bp.refDb.toFixed(1), relativeOnly: true, moved: bp.moved.map((m) => ({ lane: m.id, trimDb: m.trimDb })) };
+                if (bp.moved.length && api.renderLanes) api.renderLanes();
+            } else vo.forEach((x) => Object.assign(report.lanes[x.idx], { overBeatDb: +x.vobDb.toFixed(1) }));
+        }
+        return report;
+    }
     async function apRunNow() {
         if (apBusy || !apOn() || !D) return false;
         const b = beat(); if (!b || !b.buffer) return false;
@@ -963,7 +1080,7 @@
                 st.plan.lanes.forEach((e) => { if (before.has(e.clipId)) e.include = false; });
                 job.lo = 0.5; job.hi = 1;
                 const r2 = await applyPlan(job);
-                if (r2 && r2.cancelled) { cancelled = true; produced = r2.produced || []; } else ran = true;
+                if (r2 && r2.cancelled) { cancelled = true; produced = r2.produced || []; } else { ran = true; try { st.doctorReport = await apDoctorPass(); } catch (e) { console.warn("take match", e); } }
             }
         } catch (e) { console.warn("Studio autopilot", e); }
         job.done();
@@ -973,7 +1090,7 @@
         return cancelled ? "cancelled" : ran;
     }
     window.VLFxRack = { st, select, paint: paintSel, realign: () => { if (st.pv) schedule(); }, openEffects: () => { if (st.sel) select(Object.assign({}, st.sel, { openPanel: true })); }, autoPlugin, autoThis, addPlugin };      // also lets tests drive the rack without pointer gestures
-    window.VLStudioAutopilot = { markDone: (c) => apDone.add(c), isDone: (c) => apDone.has(c), runNow: apRunNow, get on() { return apOn(); }, get busy() { return apBusy; }, set: apSet };
+    window.VLStudioAutopilot = { get doctor() { return doctorLog; }, get lastMatch() { return st.doctorReport ? st.doctorReport.lanes : null; }, get report() { return st.doctorReport || null; }, markDone: (c) => apDone.add(c), isDone: (c) => apDone.has(c), runNow: apRunNow, get on() { return apOn(); }, get busy() { return apBusy; }, set: apSet };
 
     // ------------------------------------------------------------------ boot
     function init() {

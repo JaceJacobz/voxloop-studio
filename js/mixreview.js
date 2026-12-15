@@ -288,6 +288,14 @@
             if (channels.length > 1) bits.push(`left/right ${Math.abs(lrGap).toFixed(1)} dB off the beat`);
             lines.push("Producer check after mastering: " + bits.join(", ") + ". All inside the limits, so nothing needed fixing.");
         }
+        // v2.41.0 Song Doctor: where the voice sits far from the rest of the song against the beat (report only)
+        try {
+            const SDr = (typeof window !== "undefined" ? window : globalThis).VLSongDoctor;
+            if (SDr && SDr.sectionBalance && haveRef && Math.abs((o.referenceSr || sr) - sr) < 1) {
+                const win = o.genreId && SDr.STYLES && SDr.STYLES[o.genreId] ? SDr.STYLES[o.genreId].vob : null;      // the style's loudness window decides who is off, not just the median
+                const sb = SDr.sectionBalance(channels, o.reference, sr, win ? { vobRangeDb: win } : undefined); if (sb) { heard.sections = sb; SDr.describeSections(sb).forEach((l) => lines.push(l)); }
+            }
+        } catch (e) { /* the check never breaks the mix */ }
         heard.after = after; heard.makeupDb = makeup; heard.cuts = { lowDb: lowCut, mudDb: mudCut };   // what was really taken out (0 when a fix was taken back); the listen-check loop keeps count
         delete mix.spec; if (ref) delete ref.spec; if (after) delete after.spec;
         return { fixes: plan, lines, heard };

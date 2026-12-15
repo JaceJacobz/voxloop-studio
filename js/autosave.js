@@ -75,12 +75,21 @@
     async function clear() { const d = D(); if (!d) return; for (const k of await d.keys()) if (k === KEY || (typeof k === "string" && k.startsWith(ASSET))) await d.del(k); known.clear(); }
 
     function schedule(ms) { clearTimeout(timer); pending = true; timer = setTimeout(() => { pending = false; save(); }, ms); }
+    // v2.41.0: a change the autosave never noticed left a saved copy of the RAW takes while the project held the produced ones (measured: still
+    // raw 35 s after Autopilot finished), so "Bring it back" gave back unproduced audio. Two causes are closed: a pending flag that a cleared timer
+    // could leave stuck, and no way for the code that changes the audio to say so. A change that has stayed unsaved for several checks is now saved
+    // whatever the flag says, and Autopilot calls touch() when it finishes.
+    let stale = 0;
     function tick() {
         if (document.hidden || deciding) return;
         const s = signature();
         if (isEmpty() && !hadWork) { lastSig = s; return; }
-        if (s && s !== lastSig && !pending) schedule(3000);        // (not while one is already waiting: that would push it back forever)
+        if (s && s !== lastSig) {
+            stale++;
+            if (!pending || stale > 4) { stale = 0; schedule(3000); }        // (not while one is already waiting: that would push it back forever)
+        } else stale = 0;
     }
+    function touch() { if (!deciding) schedule(800); }
 
     function pulse() {
         const el = document.getElementById("autosave-pill"); if (!el) return;
@@ -128,11 +137,11 @@
     function init() {
         setInterval(tick, 2500);
         window.addEventListener("vl-take-saved", () => schedule(600));
-        document.addEventListener("visibilitychange", () => { if (document.hidden && signature() !== lastSig) { clearTimeout(timer); save(); } });
+        document.addEventListener("visibilitychange", () => { if (document.hidden && signature() !== lastSig) { clearTimeout(timer); pending = false; save(); } });
         window.addEventListener("pagehide", () => { if (signature() !== lastSig) save(); });
         setTimeout(recover, 1200);
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 
-    root.VLAutosave = { save, clear, recover, signature };
+    root.VLAutosave = { save, clear, recover, signature, touch };
 })(window);

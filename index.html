@@ -813,6 +813,13 @@
                     <small id="tune-auto-note"></small>
                 </span>
             </label>
+            <label class="tune-check" for="tune-only">
+                <span>
+                    Tune only these parts (optional)
+                    <small>Leave empty to tune the whole song. Or give the parts to tune, for example 1:18-2:08 (or 78-128 in seconds), separated by commas. Everything else is left exactly as performed. Useful when one singer needs tuning and another does not.</small>
+                    <input type="text" id="tune-only" placeholder="e.g. 1:18-2:08" autocomplete="off" spellcheck="false">
+                </span>
+            </label>
             <label class="tune-check">
                 <input type="checkbox" id="tune-spoken">
                 <span>
@@ -1426,7 +1433,6 @@
 <script src="js/mixui.js"></script>
 <script src="js/studiolevels.js"></script>
 <script src="js/backing.js"></script>
-<script src="js/backingstack.js"></script>
 <script src="js/daw.js"></script>
 <script src="js/fxrack-dsp.js"></script>
 <script src="js/vlclean.js"></script>
@@ -1437,6 +1443,7 @@
 <script src="js/passages.js"></script>
 <script src="js/fxbrain.js"></script>
 <script src="js/mixbrain.js"></script>
+<script src="js/songdoctor.js"></script>
 <script src="js/fxrack.js"></script>
 <script src="js/automation.js"></script>
 <script src="js/takecheck.js"></script>

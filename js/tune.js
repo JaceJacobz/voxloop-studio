@@ -308,13 +308,6 @@ document.addEventListener("DOMContentLoaded", () => {
             // v2.33.0: what the Tune step heard in the voice AS RECORDED (how well it fit each key), kept for the key check after the master (keylisten.js)
             if (S) S.tuneListen = { keyFit: result.keyFit || null, inKeyPct: result.stats && result.stats.original ? result.stats.original.inKeyPct : null, transposed: !!(result.transposeAuto || result.transposeManual) };
             buildBuffers(result, vocal, abOriginal);
-            // v2.40.0: Studio's backing lanes are tuned one by one, each on its own (one voice at a time), to the same key and settings,
-            // and moved by the same whole-vocal move the lead got. (Before, lead and backing were tuned as one blended vocal.)
-            if (window.VLStack && window.VLStack.activeFor(S)) {
-                const job = window.VLStack.tuneStems(S, vocal, S.tunedVocal, options, result, { tune: window.VLTune, status: (t) => { statusLine.textContent = t; } });
-                try { const done = await job; if (done) S.tuneStemsNote = "Your backing lanes were tuned one by one, each to the key on its own."; }
-                catch (stemErr) { console.warn("Backing lanes were not tuned:", stemErr); S.tuneStemsNote = null; }
-            } else S.tuneStemsNote = null;
             showResults(result);
             if (result.selective) {
                 const s = result.selective;
@@ -374,6 +367,18 @@ document.addEventListener("DOMContentLoaded", () => {
     function buildBuffers(result, vocal, original) {
 
         const ctx = S.audioContext;
+        // v2.41.0 "Tune only these parts": the tuned audio is kept inside the chosen time ranges only, the vocal as performed everywhere else
+        const onlyBox = document.getElementById("tune-only"), SD = window.VLSongDoctor;
+        if (onlyBox && onlyBox.value.trim() && SD && SD.parseRanges && result.audio.tuned) {
+            const pr = SD.parseRanges(onlyBox.value);
+            if (pr.ranges.length) {
+                const orig = []; for (let c = 0; c < vocal.numberOfChannels; c++) orig.push(vocal.getChannelData(c));
+                const keep = (name) => { if (result.audio[name]) result.audio[name] = SD.blendRanges(orig, result.audio[name], pr.ranges, vocal.sampleRate, 0.3); };
+                keep("tuned");
+                S.tuneOnly = pr.ranges;
+            }
+            if (pr.bad.length) statusLine.textContent = "Could not read these parts, so they were ignored: " + pr.bad.join(", ");
+        } else S.tuneOnly = null;
         audioBuffers = { original: original || vocal };
 
         for (const name of ["detuned", "tuned"]) {

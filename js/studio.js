@@ -1037,6 +1037,59 @@ function createStudioEngine() {
         return s / c;
     }
 
+    // ---- Tone Doctor (v2.40.0) -------------------------------------------------------------------------------------------------
+    // Reads the SHAPE of how a take differs from the target curve, with no second singer or reference needed. One symptom alone
+    // (say a big low-mid body) is usually the voice itself, so the EQ keeps its old careful limits. But when a take is boxy AND
+    // dull AND hissy together, that pattern is a recording or room problem (phone mic, distance, small room), and the EQ is
+    // allowed to correct it much harder than the "never remake the voice" limits allow.
+    //   boxy  = excess energy 300-650 Hz        hissy = excess energy 6-13 kHz        dull = missing energy 1.2-3.3 kHz
+    // structure (0..1) says how much of the deviation is one smooth, broad curve (a recording colour) and how much is peaky (the voice).
+    function diagnoseTone(dev) {
+        const ids = (lo, hi) => { const r = []; BAND_CENTRES.forEach((f, i) => { if (f >= lo && f <= hi) r.push(i); }); return r; };
+        const mean = (a) => a.reduce((t, i) => t + dev[i], 0) / (a.length || 1);
+        const boxyDb = mean(ids(300, 650)), hissDb = mean(ids(6000, 13000)), dullDb = -mean(ids(1200, 3300));
+        const ramp = (x, from, to) => clamp((x - from) / (to - from), 0, 1);
+        const sBoxy = ramp(boxyDb, 4, 9), sHiss = ramp(hissDb, 3, 8), sDull = ramp(dullDb, 2, 6);
+        const symptoms = (sBoxy > 0.3 ? 1 : 0) + (sHiss > 0.3 ? 1 : 0) + (sDull > 0.3 ? 1 : 0);
+        const trusted = symptoms >= 2;
+        const rng = ids(200, 13000);
+        const sm = rng.map((i, k) => { const a = rng[Math.max(0, k - 1)], b = rng[Math.min(rng.length - 1, k + 1)]; return (dev[a] + dev[i] + dev[b]) / 3; });
+        const m = rng.reduce((t, i) => t + dev[i], 0) / rng.length;
+        let ssT = 0, ssR = 0; rng.forEach((i, k) => { ssT += (dev[i] - m) * (dev[i] - m); ssR += (dev[i] - sm[k]) * (dev[i] - sm[k]); });
+        const structure = ssT > 1e-9 ? clamp(1 - ssR / ssT, 0, 1) : 0;
+        const faults = [];
+        if (trusted && sBoxy > 0.3) faults.push({ id: "boxy", label: "boxy around 300-650 Hz", db: +boxyDb.toFixed(1) });
+        if (trusted && sDull > 0.3) faults.push({ id: "dull", label: "dull in the 1.2-3.3 kHz range", db: +dullDb.toFixed(1) });
+        if (trusted && sHiss > 0.3) faults.push({ id: "hissy", label: "hissy above 6 kHz", db: +hissDb.toFixed(1) });
+        return { boxyDb, hissDb, dullDb, structure, symptoms, trusted, faultBoxy: trusted ? sBoxy : 0, faultHiss: trusted ? sHiss : 0, faultDull: trusted ? sDull : 0, faults };
+    }
+
+    // ---- Take match (v2.40.0) --------------------------------------------------------------------------------------------------
+    // Two singers recorded on two devices rarely sound like the same song even when each take is "fine" on its own. Given the tone
+    // of a REFERENCE take and of another take (both band spectra from bandSpectrum), this works out a gentle match EQ for the other
+    // take: it moves only part of the way (strength 0.6), never below 250 Hz (a voice's own weight stays), never more than 4.5 dB
+    // down or 3 dB up, and does nothing when the two already sound alike (average gap under 2 dB).
+    const MATCH_CENTRES = [320, 500, 800, 1300, 2000, 3200, 5000, 8000];
+    function planMatch(refDb, laneDb, options) {
+        const o = Object.assign({ strength: 0.6, maxCut: -4.5, maxBoost: 3, deadband: 1.0, minGap: 2.0 }, options || {});
+        const norm = (db) => { const r = referenceLevel(db); return db.map((v) => v - r); };
+        const R = norm(refDb), L = norm(laneDb), raw = R.map((v, i) => v - L[i]);
+        // a take is level-matched elsewhere, so the overall offset between the two curves is removed (the median, so one odd band cannot skew it)
+        const inRange = []; BAND_CENTRES.forEach((f, i) => { if (f >= 250 && f <= 12700) inRange.push(raw[i]); });
+        const srt = inRange.slice().sort((a, b) => a - b), off = srt.length ? srt[Math.floor(srt.length / 2)] : 0;
+        const diff = raw.map((v) => v - off);                                              // + = this take needs more energy here to sound like the reference
+        let gs = 0, gc = 0; BAND_CENTRES.forEach((f, i) => { if (f >= 250 && f <= 12700) { gs += Math.abs(diff[i]); gc++; } });
+        const gapDb = gs / (gc || 1);
+        const around = (f) => { let t = 0, c = 0; BAND_CENTRES.forEach((fc, i) => { if (Math.abs(Math.log2(fc / f)) <= 1 / 3 + 1e-6) { t += diff[i]; c++; } }); return c ? t / c : 0; };
+        const rnd = (g) => Math.round(g * 2) / 2;
+        const gains = {};
+        MATCH_CENTRES.forEach((f) => { let g = clamp(o.strength * around(f), o.maxCut, o.maxBoost); if (Math.abs(g) < o.deadband) g = 0; gains["g" + f] = rnd(g); });
+        let as = 0, ac = 0; BAND_CENTRES.forEach((f, i) => { if (f >= 10000 && f <= 12700) { as += diff[i]; ac++; } });
+        let air = clamp(o.strength * (as / (ac || 1)), o.maxCut, 2); if (Math.abs(air) < o.deadband) air = 0; gains.air = rnd(air);
+        const needed = gapDb >= o.minGap && Object.keys(gains).some((k) => gains[k] !== 0);
+        return { gains, gapDb, needed };
+    }
+
     function planEq(measuredDb, options, sr) {
 
         const o = Object.assign({
@@ -1045,11 +1098,14 @@ function createStudioEngine() {
             deadbandDb: 0.9,
             presenceDb: 0.9,
             airDb: 0.85,
-            quietTake: false
+            quietTake: false,
+            toneDoctor: false      // true: a take that is boxy AND dull AND hissy together may be corrected harder (diagnoseTone)
         }, options || {});
         const rate = sr || 44100;
         const refM = referenceLevel(measuredDb), refT = referenceLevel(TARGET_DB);
         const dev = measuredDb.map((v, i) => (v - refM) - (TARGET_DB[i] - refT));   // + = too much energy here
+        const tone = o.toneDoctor ? diagnoseTone(dev) : null;
+        const fBoxy = tone ? tone.faultBoxy : 0, fHiss = tone ? tone.faultHiss : 0;
 
         // When the vocal looks very unlike the target, that usually means an unusual
         // voice or room, not a fault: do less, never more.
@@ -1068,8 +1124,8 @@ function createStudioEngine() {
         };
 
         // taking away is safer than adding, so boosts are more cautious
-        const wanted = (deviation) => {
-            let g = -deviation * (deviation > 0 ? o.cutStrength : o.boostStrength) * confidence;
+        const wanted = (deviation, relax) => {
+            let g = -deviation * (deviation > 0 ? o.cutStrength + 0.25 * (relax || 0) : o.boostStrength) * confidence;
             return Math.abs(g) < o.deadbandDb ? 0 : g;
         };
 
@@ -1078,18 +1134,18 @@ function createStudioEngine() {
         const maxShelf = (o.quietTake ? 0.9 : EQ_LIMITS.shelfBoost) * topScale;
 
         const bands = EQ_BANDS.map((b) => {
-            let g = wanted(around(b.f));
+            let g = wanted(around(b.f), b.f >= 300 && b.f <= 650 ? fBoxy : b.f >= 5000 ? fHiss : 0);
             // Presence is a gentle lift, not a fixed +2 on top of correction
             if (b.f === 3200) g += Math.min(o.presenceDb, maxPresence) * 0.85 * topScale;
             if (b.f <= 500 && g > 0 && !o.lowVoice) g = 0;                    // never ADD low-mid body (a low voice may be given some, below)
-            if (b.f <= 500 && g < 0) g *= o.lowVoice ? 0.5 : 1.15;
+            if (b.f <= 500 && g < 0) g *= o.lowVoice ? 0.5 + 0.5 * fBoxy : 1.15;
             let floor = EQ_LIMITS.cut;
             let ceil = EQ_LIMITS.boost;
             // v2.37.0, low voices: the one tone target is built for a general voice ("leaner low-mids"), so a baritone's own body (its strongest
             // area is 200-500 Hz) read as too much and was cut. A low voice may lose at most 1.5 dB there and may be given up to 2 dB of body.
-            if (o.lowVoice && b.f <= 500) { floor = -1.5; ceil = 2.0; }
+            if (o.lowVoice && b.f <= 500) { floor = -1.5 - 2.0 * fBoxy; ceil = 2.0; }
             if (b.f >= 5000) {
-                floor = EQ_LIMITS.harshCut;
+                floor = EQ_LIMITS.harshCut - 3.0 * fHiss;
                 ceil = maxHigh;
             } else if (b.f >= 3200) {
                 floor = EQ_LIMITS.highCut;
@@ -1104,8 +1160,8 @@ function createStudioEngine() {
         let hs = 0, hc = 0;
         BAND_CENTRES.forEach((fc, i) => { if (fc >= 8000) { hs += dev[i]; hc++; } });
         // Air is a small shelf only — never stack a large fixed airDb on a correction boost
-        const airWant = wanted(hs / hc) + Math.min(o.airDb, maxShelf) * 0.75 * topScale;
-        const shelf = { f: 10000, gainDb: clamp(airWant, EQ_LIMITS.shelfCut, maxShelf) };
+        const airWant = wanted(hs / hc, fHiss) + Math.min(o.airDb, maxShelf) * 0.75 * topScale * (1 - fHiss);
+        const shelf = { f: 10000, gainDb: clamp(airWant, EQ_LIMITS.shelfCut - 3.0 * fHiss, maxShelf) };
 
         // Each band is within its limit, but neighbouring bands ADD. Measure the real
         // combined curve and scale back if it gets too big anywhere.
@@ -1127,7 +1183,7 @@ function createStudioEngine() {
             scaled = true;
         }
 
-        return { bands, shelf, deviationDb: dev, curveDb: curve, confidence, rmsDeviationDb: rmsDev, scaledBack: scaled };
+        return { bands, shelf, deviationDb: dev, curveDb: curve, confidence, rmsDeviationDb: rmsDev, scaledBack: scaled, tone };
     }
 
     function applyEq(channels, sr, eqPlan) {
@@ -2639,7 +2695,7 @@ function createStudioEngine() {
 
     return {
         fft, design, biquadMagDb, runBiquad, runCascade,
-        highPass, formantShift, formantShiftSteps, deEss, calmVoice, measureTop, restoreTop, calmMixTop, calmSizzle, sizzleReading, deStrain, deResonate, tidyLowEnd, bandSpectrum, bandSpectrumSteps, planEq, applyEq, saturate,
+        highPass, formantShift, formantShiftSteps, deEss, calmVoice, measureTop, restoreTop, calmMixTop, calmSizzle, sizzleReading, deStrain, deResonate, tidyLowEnd, bandSpectrum, bandSpectrumSteps, planEq, diagnoseTone, planMatch, applyEq, saturate,
         prepareVocal, finishVocal,
         makeReverbIR, makeEcho, duckCurve, applyDuck, levelBelowVocal,
         glue, limiter, truePeakDb, master,
