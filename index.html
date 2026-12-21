@@ -813,6 +813,7 @@
                     <small id="tune-auto-note"></small>
                 </span>
             </label>
+            <div id="tune-singers" class="tune-singers" hidden></div>
             <label class="tune-check" for="tune-only">
                 <span>
                     Tune only these parts (optional)
@@ -1159,6 +1160,7 @@
                     <button type="button" id="studio-import-audio" class="secondary-button studio-tool-btn" title="Import an existing vocal file onto the armed lane (or a new lane)" aria-label="Import audio"><svg class="ico ico-folder" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><span class="btn-label">Import audio</span></button>
                     <input type="file" id="studio-import-input" accept="audio/*" multiple hidden>
                     </div>
+                    <label class="studio-voice-kind" title="What the voices do. Auto listens and decides; if it gets it wrong (it called a sung song a rap), tell it here."><span>Vocals:</span> <select id="studio-voice-kind" aria-label="Are the vocals sung or rapped?"><option value="auto">Auto-detect</option><option value="sung">Sung</option><option value="rapped">Rapped</option></select></label>
                     <button type="button" id="studio-to-pipeline" class="primary-button studio-tool-btn studio-send" title="Composite lanes and open Pipeline to finish" aria-label="Send mix to Pipeline">
                         <svg class="btn-ico" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h8M7 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
                         <span class="btn-label">Send mix to Pipeline</span>

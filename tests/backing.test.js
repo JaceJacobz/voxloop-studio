@@ -111,5 +111,34 @@ let bad = 0; const check = (n, ok, x) => { if (!ok) bad++; console.log((ok ? "PA
   check("nothing changes before the first phrase", same);
   check("the note counts the phrases", /2 × echo throw/.test(lt.notes.join(" ")), lt.notes.join(" "));
   check("a take with no sound in it is left alone", (await B.treatAdlib([new Float32Array(N(2))], sr, "auto", {})).channels[0].length === N(2));
+  // 4. sit back (v2.43.2): a layer that sings OVER the lead goes further back and ducks; a real adlib in the gaps is left alone
+  const gapAd = tone(N(6), 500, 0.2, N(2.0), N(2.4));                 // sounds only while the lead is quiet
+  const gr = B.sitBack([gapAd], sr, act, 0, {});
+  check("an adlib in the lead's gaps is not touched", gr.extraDb === 0 && gr.notes.length === 0 && gr.share < 0.25, "share " + gr.share.toFixed(2));
+  const overAd = tone(N(6), 500, 0.2, N(0.6), N(1.7));                // sounds while the lead sings
+  const orr = B.sitBack([overAd], sr, act, 0, {});
+  check("a layer that sings with the lead sits further back", orr.share > 0.8 && orr.extraDb >= 3 && orr.extraDb <= 4 && /further back/.test(orr.notes[0]), "share " + orr.share.toFixed(2) + ", " + orr.extraDb + " dB");
+  check("and it is quieter than where it was while the lead sings", rmsDb(orr.channels[0], N(1.0), N(1.5)) < rmsDb(overAd, N(1.0), N(1.5)) - 1, (rmsDb(orr.channels[0], N(1.0), N(1.5)) - rmsDb(overAd, N(1.0), N(1.5))).toFixed(1) + " dB");
+  const lg = B.sitBack([overAd], sr, act, 0, { leadSec: 3, soundingSecLane: 2 });
+  check("one that runs for much of the song (a double, not an adlib) goes a little further back", lg.long === true && lg.extraDb > orr.extraDb, orr.extraDb + " -> " + lg.extraDb);
+  const quietLead = new Float32Array(N(6)); quietLead.set(lead.subarray(0, N(2.4)).map((v) => v), 0); for (let i = N(2.6); i < N(3.9); i++) quietLead[i] = lead[i] * 0.1;    // a quiet phrase 20 dB down
+  const qAct = B.leadActivity(quietLead, sr), qShare = B.leadActivity(quietLead, sr, { belowActiveDb: 30 });
+  const qAd = tone(N(6), 500, 0.2, N(2.8), N(3.7));
+  check("a layer under a quiet phrase of the lead counts as overlapping when the generous measure is used", B.sitBack([qAd], sr, qAct, 0, {}).share < 0.25 && B.sitBack([qAd], sr, qAct, 0, { shareAct: qShare }).share > 0.8);
+  check("with no lead there is nothing to sit behind", B.sitBack([overAd], sr, null, 0, {}).extraDb === 0 && B.sitBack([overAd], sr, new Float32Array(N(6)), 0, {}).extraDb === 0);
+  const sh = B.sitBack([tone(N(2), 500, 0.2, N(0.6), N(1.2))], sr, act, N(0), {}), moved = B.sitBack([tone(N(2), 500, 0.2, N(0.6), N(1.2))], sr, act, N(1.4), {});
+  check("the clip's start on the timeline decides what it is compared with", sh.share > 0.8 && moved.share < 0.25, sh.share.toFixed(2) + " vs " + moved.share.toFixed(2));
+
+  // 5. backing budget (v2.43.2): stacked layers together stay behind the lead
+  const bl = tone(N(6), 300, 0.3, N(0.5), N(5.5)), mk = (amp, g) => ({ ch: tone(N(6), 500, amp, N(0.5), N(5.5)), start: 0, gLin: g });
+  const quiet = B.backingBudget(bl, [mk(0.3, 0.2)], sr, {});                              // one layer 13.5 dB down
+  check("one layer well under the lead is within budget", quiet.cutDb === 0 && quiet.medianDb < -12, quiet.medianDb.toFixed(1) + " dB");
+  const stack = B.backingBudget(bl, [mk(0.3, 0.35), mk(0.3, 0.35), mk(0.3, 0.35)], sr, {});   // three at -9 dB = about -4.2 dB together
+  check("several layers that add up to too much get a shared cut", stack.cutDb > 0 && stack.cutDb <= 4 && stack.medianDb > -6, stack.medianDb.toFixed(1) + " dB -> cut " + stack.cutDb);
+  const loud = B.backingBudget(bl, [mk(0.3, 1), mk(0.3, 1), mk(0.3, 1)], sr, {});
+  check("the cut never goes past the limit", loud.cutDb === 4, loud.cutDb + " dB");
+  check("no lead singing, nothing to compare", B.backingBudget(new Float32Array(N(6)), [mk(0.3, 1)], sr, {}).medianDb === null);
+  check("a layer at zero gain adds nothing", B.backingBudget(bl, [mk(0.3, 0)], sr, {}).medianDb === null);
+
   console.log(bad ? "\n" + bad + " FAILED" : "\nall passed"); process.exit(bad ? 1 : 0);
 })();

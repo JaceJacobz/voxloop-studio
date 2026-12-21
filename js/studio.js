@@ -976,7 +976,8 @@ function createStudioEngine() {
 
     // highCut: above 2 kHz the EQ may only trim a little (harshness is the de-esser's job).
     // shelfBoost kept low: big air on home/quiet takes is what keeps them from sounding studio-clean.
-    const EQ_LIMITS = { cut: -4.5, boost: 2.5, shelfCut: 0, shelfBoost: 1.5, highCut: -0.5, harshCut: -1.0, totalBoost: 3.2, totalCut: -6, presenceBoost: 1.6, highBoost: 1.8 };
+    // v2.44.9: the boosts were so small (a 4 dB deficit in brightness became +1.4 dB) that a voice 4 dB duller than the style's own target stayed dull and sounded as dark as the beat
+    const EQ_LIMITS = { cut: -7, boost: 3.5, shelfCut: 0, shelfBoost: 2.5, highCut: -0.5, harshCut: -1.0, totalBoost: 4.8, totalCut: -9, presenceBoost: 2.8, highBoost: 3.0 };
 
     // average 1/3-octave band spectrum of the singing, in dB.
     // Written as a generator (v2.26.2): it hands control back every few dozen frames, so a caller on the page can let the screen
@@ -1093,8 +1094,8 @@ function createStudioEngine() {
     function planEq(measuredDb, options, sr) {
 
         const o = Object.assign({
-            cutStrength: 0.6,
-            boostStrength: 0.35,
+            cutStrength: 0.75,       // v2.44.8: 0.6
+            boostStrength: 0.6,       // v2.44.9: 0.35
             deadbandDb: 0.9,
             presenceDb: 0.9,
             airDb: 0.85,
@@ -1125,7 +1126,8 @@ function createStudioEngine() {
 
         // taking away is safer than adding, so boosts are more cautious
         const wanted = (deviation, relax) => {
-            let g = -deviation * (deviation > 0 ? o.cutStrength + 0.25 * (relax || 0) : o.boostStrength) * confidence;
+            // v2.44.8: only BOOSTS are scaled back for a voice that looks unusual; a cut (too much boxiness, mud, harshness) is a fix and is not held back
+            let g = -deviation * (deviation > 0 ? o.cutStrength + 0.25 * (relax || 0) : o.boostStrength * confidence);
             return Math.abs(g) < o.deadbandDb ? 0 : g;
         };
 

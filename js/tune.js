@@ -210,7 +210,15 @@ document.addEventListener("DOMContentLoaded", () => {
         let abOriginal = vocal;
         const octSel = $("tune-octave"), octNote = $("tune-octave-note");
         if (octNote) octNote.textContent = "";
-        const octMode = octSel ? octSel.value : "off";
+        let octMode = octSel ? octSel.value : "off";
+        // v2.44.6: Auto never moves octaves on a vocal made of SEVERAL singers. Each sits in their own register (a baritone and a tenor are an octave
+        // apart by nature), so "the take sits low" is an average of different voices, and raising its low lines turned short low notes into
+        // octave-high blips on the real song (16 of them, 0:04 to 1:56). The person can still choose Raise or Lower by hand.
+        if (octMode === "auto" && S.singerLanes && S.singerLanes.length >= 2) {
+            octMode = "off";
+            S.octaveResult = { action: "keep", applied: false, heard: [], why: ["Octave check skipped: this vocal has " + S.singerLanes.length + " singers, each in their own register, so Auto leaves octaves alone (the Octave menu can still raise or lower)."] };
+            if (octNote) octNote.textContent = S.octaveResult.why[0];
+        }
         if (octMode !== "off" && window.VLFx && window.VLFx.runTask && window.AutoDecide && window.AutoDecide.octaveBrain) {
             try {
                 statusLine.textContent = "Listening to where you sing and where the beat sits…";
@@ -264,7 +272,7 @@ document.addEventListener("DOMContentLoaded", () => {
             selective: selectiveBox ? selectiveBox.checked : true,
             selectiveCents: autoTune ? autoTune.selectiveCents : 6,
             selectiveSoftCents: autoTune ? autoTune.selectiveSoftCents : 14,
-            spokenSung: spokenBox ? spokenBox.checked : false,
+            spokenSung: (spokenBox ? spokenBox.checked : false) || !!(S && S.voiceOverride && S.voiceOverride.delivery === "sung"),   // v2.43.2: told "the vocals are sung", fast sung lines are pulled onto the key too instead of being left as "rap-like"
             lockMelodic: landBox ? landBox.checked : true,                         // every note of a confidently melodic line lands on the key
             settleShortNotes: landBox ? landBox.checked : true,                    // short notes get a retune that fits their length
             spokenAuto: spokenAutoBox ? spokenAutoBox.checked : true,        // melodic lines that clash with the key are tuned (rap-like ones stay as performed)
@@ -364,21 +372,61 @@ document.addEventListener("DOMContentLoaded", () => {
         box.querySelector("ul").innerHTML = res.lines.map((l) => "<li>" + l.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</li>").join("");
     }
 
+
+    // v2.43.0 "Tune these takes": one tick box per lead take that was sent from Studio, so one singer can be tuned and another left as performed
+    function renderSingers() {
+        const box = document.getElementById("tune-singers"); if (!box) return;
+        const sl = S.singerLanes;
+        if (!sl || sl.length < 2) { box.hidden = true; box.innerHTML = ""; return; }
+        const mm = (t) => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
+        box.hidden = false;
+        box.innerHTML = '<span class="tune-singers-title">Tune these takes</span><small>Untick a take to leave it exactly as performed (its stretches are not tuned). Typed parts above take priority.</small>' +
+            sl.map((x, i) => '<label class="tune-check"><input type="checkbox"' + (x.autoSkip ? "" : " checked") + ' data-i="' + i + '"><span>' + x.label.replace(/</g, "&lt;") + ' <small>' + mm(x.ranges[0].from) + " to " + mm(x.ranges[x.ranges.length - 1].to) + "</small></span></label>").join("");
+    }
+    window.addEventListener("vl-singers-changed", renderSingers);
+
     function buildBuffers(result, vocal, original) {
 
         const ctx = S.audioContext;
-        // v2.41.0 "Tune only these parts": the tuned audio is kept inside the chosen time ranges only, the vocal as performed everywhere else
+        // v2.41.0 "Tune only these parts" and v2.43.0 "Tune these takes": the tuned audio is kept only where it was asked for (the typed time ranges, or
+        // everywhere except the stretches where an unticked lead take is singing); the vocal is left exactly as performed everywhere else, with 0.3 s fades
         const onlyBox = document.getElementById("tune-only"), SD = window.VLSongDoctor;
-        if (onlyBox && onlyBox.value.trim() && SD && SD.parseRanges && result.audio.tuned) {
-            const pr = SD.parseRanges(onlyBox.value);
-            if (pr.ranges.length) {
-                const orig = []; for (let c = 0; c < vocal.numberOfChannels; c++) orig.push(vocal.getChannelData(c));
-                const keep = (name) => { if (result.audio[name]) result.audio[name] = SD.blendRanges(orig, result.audio[name], pr.ranges, vocal.sampleRate, 0.3); };
-                keep("tuned");
-                S.tuneOnly = pr.ranges;
+        let keepRanges = null, why = "";
+        if (SD && SD.parseRanges && result.audio.tuned) {
+            const pr = onlyBox && onlyBox.value.trim() ? SD.parseRanges(onlyBox.value) : null;
+            if (pr && pr.ranges.length) { keepRanges = pr.ranges; why = "parts " + onlyBox.value.trim(); }
+            else {
+                const sl = S.singerLanes, boxes = document.querySelectorAll("#tune-singers input[type=checkbox]"), excl = [], skipped = [];
+                if (sl && sl.length && boxes.length === sl.length) boxes.forEach((bx, i) => { if (!bx.checked) { excl.push.apply(excl, sl[i].ranges); skipped.push(sl[i].label); } });
+                if (excl.length) { keepRanges = SD.complementRanges(excl, vocal.length / vocal.sampleRate); why = "all but " + skipped.join(", "); }
             }
-            if (pr.bad.length) statusLine.textContent = "Could not read these parts, so they were ignored: " + pr.bad.join(", ");
-        } else S.tuneOnly = null;
+            if (pr && pr.bad.length) statusLine.textContent = "Could not read these parts, so they were ignored: " + pr.bad.join(", ");
+        }
+        // v2.43.2 phrase guard: any phrase the tuner glitched or stair-stepped goes back to exactly as sung (see VLSongDoctor.phraseGuard)
+        S.tuneGuardRevert = null;
+        if (SD && SD.phraseGuard && result.audio.tuned && window.createTuneEngine) {
+            try {
+                const eng = createTuneEngine(), ch = [], tch = [];
+                // v2.44.6: compare with what the tuner was GIVEN (after any octave move), not the take as recorded
+                const ref = original || vocal;
+                for (let c = 0; c < ref.numberOfChannels; c++) { ch.push(ref.getChannelData(c)); tch.push(result.audio.tuned[c] || result.audio.tuned[0]); }
+                // the RAW tracker, not trackClean: trackClean repairs octave jumps, which hides the very error this guard looks for
+                const tO = eng.trackPitch(eng.mixDown(ch), vocal.sampleRate), tT = eng.trackPitch(eng.mixDown(tch), vocal.sampleRate);
+                const g = SD.phraseGuard(tO.midi, tT.midi, tO.hop / vocal.sampleRate, {});
+                if (g.revert.length) {
+                    const dur = ch[0].length / vocal.sampleRate, back = SD.complementRanges(g.revert.map((r) => ({ from: r.from, to: r.to })), dur);
+                    result.audio.tuned = SD.blendRanges(ch, result.audio.tuned, back, vocal.sampleRate, 0.06);
+                    S.tuneGuardRevert = g.revert;
+                    const mmss = (t) => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
+                    S.tuneGuardNote = "Phrase guard: " + g.revert.length + " stretch" + (g.revert.length > 1 ? "es" : "") + " (" + g.revert.slice(0, 8).map((r) => mmss(r.from)).join(", ") + (g.revert.length > 8 ? ", …" : "") + ") put back exactly as sung, because tuning made them glitchy or stair-stepped";
+                } else S.tuneGuardNote = "Phrase guard: checked " + g.judged + " phrases; none needed to go back";
+            } catch (guardErr) { console.warn("Phrase guard failed", guardErr); }
+        }
+        if (keepRanges) {
+            const orig = []; for (let c = 0; c < vocal.numberOfChannels; c++) orig.push(vocal.getChannelData(c));
+            result.audio.tuned = SD.blendRanges(orig, result.audio.tuned, keepRanges, vocal.sampleRate, 0.3);
+            S.tuneOnly = keepRanges; S.tuneOnlyWhy = why;
+        } else { S.tuneOnly = null; S.tuneOnlyWhy = ""; }
         audioBuffers = { original: original || vocal };
 
         for (const name of ["detuned", "tuned"]) {

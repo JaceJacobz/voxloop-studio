@@ -296,6 +296,10 @@
                 const sb = SDr.sectionBalance(channels, o.reference, sr, win ? { vobRangeDb: win } : undefined); if (sb) { heard.sections = sb; SDr.describeSections(sb).forEach((l) => lines.push(l)); }
             }
         } catch (e) { /* the check never breaks the mix */ }
+        try {                                                      // v2.43.0 Song Doctor: will it hold up on a phone, in mono, in a car (report only)
+            const SDt = (typeof window !== "undefined" ? window : globalThis).VLSongDoctor;
+            if (SDt && SDt.translation) { const tr = SDt.translation(channels, sr); if (tr) { heard.translation = tr; SDt.describeTranslation(tr).forEach((l) => lines.push(l)); } }
+        } catch (e) { /* the check never breaks the mix */ }
         heard.after = after; heard.makeupDb = makeup; heard.cuts = { lowDb: lowCut, mudDb: mudCut };   // what was really taken out (0 when a fix was taken back); the listen-check loop keeps count
         delete mix.spec; if (ref) delete ref.spec; if (after) delete after.spec;
         return { fixes: plan, lines, heard };

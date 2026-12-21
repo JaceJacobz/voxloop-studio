@@ -311,6 +311,11 @@
                         let del = vid.delivery.label;
                         // an unsure "rapped" must not switch tuning off, and an unsure "sung" must not force full-strength tuning
                         if (!vid.overridden && vid.confidence < 0.5 && del !== "mixed") del = "mixed";
+                        // v2.44.3: an adlib, harmony or tag is made of short syllables BY NATURE, so "few held notes" says nothing about whether it is
+                        // rapped. It was being read as rapped, so these lanes were never tuned (on the real song the adlibs at the start of Ravage's
+                        // part stayed about 25% off the key). A backing lane is read as "mixed" at the very least: tuned line by line, gently, with
+                        // rap-like lines left as performed.
+                        if (!vid.overridden && del === "rapped" && /^(adlib|harmony|tag)$/.test(audio.role || "")) { del = "mixed"; p.backingNotRapped = true; }
                         p.delivery = del; p.deliveryFrom = "held notes, pitch plateaus and syllable rate";
                     }
                 } catch (e) { p.voice = null; }
@@ -425,12 +430,16 @@
 
         // ---- pitch (v2.26.0): FIRST the notes are drawn where they belong, the way a producer does it in a Melodyne-style graph (the Pitch editor);
         // THEN the tuner polishes what is left. A vocal sung in another key is moved into the beat's key as a whole before any note is touched.
-        const np = V.notePlan, keyName = key ? key.label : "the key";
+        const np = V.notePlan, keyName = key ? key.label : "the key", tm = V.tuneMode || "auto", backingLane0 = /^(adlib|tag)$/.test(V.type || "");
         let stT = st;
-        if (prof.delivery === "rapped" && !V.forceTune) {
+        // v2.44.4: the person's own per-lane choice (lane menu "Tuning": Off / Light / Natural / Full) beats Autopilot's judgement
+        if (tm === "off") {
+            say(true, "Tuning is off for this lane (your choice), so the singing stays exactly as sung.");
+        } else if (prof.delivery === "rapped" && !V.forceTune && tm === "auto") {
             say(true, "This sounds rapped or spoken (few held notes), so I left tuning off. Tuning would make it sound odd.");
         } else {
-            if (np && (np.total >= 2 || V.partKind) && (np.drawn > 0)) {
+            // v2.44.8: the Pitch Editor places notes on the key at full strength, the hardest step of all; a lane read as "mixed" or a backing part skips it (the tuner alone, at 60%)
+            if (np && (np.total >= 2 || V.partKind) && (np.drawn > 0) && (tm === "full" || (tm === "auto" && !backingLane0 && (prof.delivery === "sung" || V.partKind || V.type === "harmony")))) {
                 const sh = np.shift || 0, bef = np.before.within25Pct;
                 if (sh) say(false, "This vocal is sung in a different key from the beat (" + keyName + "): its notes fit the key about " + Math.round(bef) + "% of the time as sung.");
                 else say(false, "About " + Math.round(100 - bef) + "% of the notes sit more than a quarter-tone away from " + keyName + (V.keyNote || "") + ".");
@@ -454,10 +463,20 @@
                     speed = Math.min(speed, 30);                         // landing exactly needs the move onto the note to be quick (measured: 25-30 ms lands 98% within 5 cents, 55 ms only 94%)
                     if (!(np && np.drawn)) say(false, w10 >= 99 ? "The notes are already very close to " + keyName + (V.keyNote || "") + ". " : Math.round(100 - w25) >= 1 ? "About " + Math.round(100 - w25) + "% of the singing drifts more than a quarter-tone from " + keyName + (V.keyNote || "") + ", and only " + Math.round(w10) + "% is within 10 cents." : "The notes are close to " + keyName + (V.keyNote || "") + ", but only " + Math.round(w10) + "% are within 10 cents, so they are not yet exact.");
                     else say(false, "After the notes were placed, " + Math.round(w10) + "% of the singing is within 10 cents of the key; the rest drifts inside the notes: that is the tuner's job.");
-                    chain.push(mkItem("tune", {
-                        key: key ? NOTE[key.rootPc] : "auto", scale: key ? key.scale : "major", speed, landing: "exact",
-                        humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: 100, lines: "key only"
-                    }, (np && np.drawn ? "Polishes what is left after the notes were drawn: " : "") + "Lands every sung note exactly on its note in " + keyName + " (the middle of the note, not just near it; the wobble inside a held note is calmed, not removed). Move onto the note: " + speed + " ms" + (slowGenre > speed ? " (this beat's style alone would use " + slowGenre + " ms, but landing exactly needs a quick move)" : "") + ". Rapped or spoken lines are left as performed."));
+                    // v2.44.3: "exact landing" (snap every note to the middle of its key note in 25-30 ms) is for a lead that is clearly SUNG with held
+                    // notes. On fast melodic singing, on a mixed take, or on an adlib / harmony / tag it stair-steps: the Tune Guard measured 15-29% of the
+                    // audio "perfectly flat" on most of the real song's lanes and took their tuning off altogether, which left them untuned. Those get a
+                    // natural tune instead (75%, the style's own speed, wobble kept), which the guard can keep.
+                    const backingLane = /^(adlib|harmony|tag)$/.test(V.type || "");
+                    const exactOk = tm === "full" || (tm === "auto" && prof.delivery === "sung" && !backingLane && (prof.sustained == null || prof.sustained >= 0.5));
+                    if (!exactOk) speed = Math.max(speed, Math.min(slowGenre, 120), 60);
+                    if (tm === "light") speed = Math.max(speed, 120);
+                    const tuneIt = mkItem("tune", {
+                        key: key ? NOTE[key.rootPc] : "auto", scale: key ? key.scale : "major", speed, landing: exactOk ? "exact" : "natural",
+                        humanize: sm.humanize, flex: sm.flex, vibrato: 0, amount: tm === "light" ? 40 : exactOk ? 100 : 60, lines: backingLane ? "off" : "key only"   // v2.44.3: adlibs / harmonies / tags are short by nature, so the line-by-line listener took them for rapped lines and left them as sung; they are tuned throughout (the Tune Guard still checks them)
+                    }, (np && np.drawn ? "Polishes what is left after the notes were drawn: " : "") + "Lands every sung note exactly on its note in " + keyName + " (the middle of the note, not just near it; the wobble inside a held note is calmed, not removed). Move onto the note: " + speed + " ms" + (slowGenre > speed ? " (this beat's style alone would use " + slowGenre + " ms, but landing exactly needs a quick move)" : "") + ". Rapped or spoken lines are left as performed.");
+                    if (tm !== "auto") tuneIt.userMode = true;      // the Tune Guard does not overrule a choice the person made
+                    chain.push(tuneIt);
                 }
             } else say(true, "I couldn't track enough clear notes to judge the pitch, so I left tuning off.");
         }
@@ -718,7 +737,7 @@
             key = keyFromNotes(pitch.notes, pitch.hop && pitch.sr ? pitch.hop / pitch.sr : 0);
             keyNote = " (the beat has no readable key, so this was worked out from the singing)";
         }
-        const prof = profileVocal(meas, pitch, { ch, sr, override: ctx.voiceOverride });
+        const prof = profileVocal(meas, pitch, { ch, sr, override: ctx.voiceOverride || (typeof window !== "undefined" && window.VLState && window.VLState.voiceOverride) || undefined, role: ctx.type });   // v2.44.3: the Vocals picker (Sung / Rapped) now also decides each Studio lane, not only the Pipeline
         let noise = null;
         try { noise = root.VLClean ? await root.VLClean.analyze(ch, sr) : null; } catch (e) { noise = null; }      // background: fans, wind, cars, shouting
         stopIf(sig);
@@ -731,7 +750,7 @@
         let passages = null;
         if (!ctx.noPassages && root.VLPassages && pitch && pitch.midi) { try { passages = root.VLPassages.analyze(ch, sr, { midi: pitch.midi, hop: pitch.hop, sr: pitch.sr || sr }); } catch (e) { passages = null; } }
 
-        const V = { meas, prof, pitch, keyNote, noise, forceTune: ctx.forceTune, key, B, type, role: ctx.role || null, lineInfo, passages, stereo: stereoWidth(ch), ch, sr, partKind: ctx.partKind || null, partInfo: ctx.partInfo || null };
+        const V = { meas, prof, pitch, keyNote, noise, forceTune: ctx.forceTune, key, B, type, role: ctx.role || null, tuneMode: /^(off|light|natural|full)$/.test(ctx.tuneMode || "") ? ctx.tuneMode : "auto", lineInfo, passages, stereo: stereoWidth(ch), ch, sr, partKind: ctx.partKind || null, partInfo: ctx.partInfo || null };
         await planNotesFor(V, ctx);
         return V;
     }
@@ -937,7 +956,9 @@
             const chans = []; for (let c = 0; c < clip.buffer.numberOfChannels; c++) chans.push(clip.buffer.getChannelData(c));
             const sr = clip.buffer.sampleRate, hand = POL ? POL.handPitched(clip) : false;
             say("Listening to " + lane.name + (jobs.length > 1 ? " (" + (listened + 1) + " of " + jobs.length + ")" : "") + "…");
-            const V = await listen(chans, sr, { type: lane.type, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, handPitched: hand, signal: sig });
+            const V = await listen(chans, sr, { type: lane.type, tuneMode: lane.tuneMode, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, handPitched: hand, signal: sig });
+            // v2.44.5: what each LEAD lane sounds like on its own (one singer, or one part), so the Pipeline can judge singer by singer
+            try { if (lane.type === "main" && V && V.prof) { const vd = V.prof.voice && V.prof.voice.delivery, secs = clip.buffer.duration; if (!lane.voiceInfo || secs > lane.voiceInfo.secs) lane.voiceInfo = { delivery: V.prof.delivery, score: vd && vd.score != null ? vd.score : null, secs, overridden: !!(V.prof.voice && V.prof.voice.overridden) }; } } catch (viErr) { /* optional */ }
             listened++; prog.done += clip.buffer.duration * W.listen;
             tick(lane.name); say("Listened to " + lane.name + " (" + listened + " of " + jobs.length + ")");
             return { lane, clip, chans, sr, V, hand };
@@ -1001,7 +1022,7 @@
             const pc = sliceCh(chans, sr, part.start, part.end);
             const info = { kind: part.kind, db: part.passage ? part.passage.db : pas.baseline && pas.baseline.db, baselineDb: pas.baseline ? pas.baseline.db : null };
             const shift = V.notePlan ? V.notePlan.shift || 0 : undefined;
-            const Vp = await listen(pc, sr, { type: lane.type, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, noPassages: true, partKind: part.kind, partInfo: info, transpose: shift, handPitched: it.hand, signal: sig });
+            const Vp = await listen(pc, sr, { type: lane.type, tuneMode: lane.tuneMode, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, noPassages: true, partKind: part.kind, partInfo: info, transpose: shift, handPitched: it.hand, signal: sig });
             partV.set(part, Vp); partsDone++; prog.done += (part.end - part.start) * W.part;
             say("Listened to " + partsDone + " of " + partJobs.length + " parts");
         }, sig);

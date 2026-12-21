@@ -479,7 +479,7 @@
             const bi = await ensureBeatInfo();
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
             const POL = window.VLAutoPolicy;
-            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
+            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, tuneMode: f.lane.tuneMode, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
             if (POL) POL.respectHandWork(r.chain, r.findings, f.clip);            // never a hand tool; no tuning over notes fixed by hand
             st.heard = r.findings; st.chain = POL ? POL.keepHand(st.chain, r.chain) : r.chain; st.cache = [];     // a hand tool already on the chain stays as it is
             st.tab = "chain"; renderAll(); schedule();
@@ -509,7 +509,7 @@
         try {
             const bi = await ensureBeatInfo();
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
-            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
+            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, tuneMode: f.lane.tuneMode, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
             const hit = r.chain.find((c) => c.type === pl.type);
             const keepMoves = pl.params.moves;
             if (hit) { pl.params = Object.assign({}, hit.params); if (keepMoves && !hit.params.moves) pl.params.moves = keepMoves; if (hit.by) pl.by = hit.by; pl.reason = hit.reason || "Set by Auto from this audio."; pl.bypass = false; status("Auto set " + Fx.P[pl.type].name + " from this audio."); }
@@ -865,7 +865,7 @@
                 let chain = chain0, note = "";
                 if (prefs.tune === false && SD && SD.hasTune(chain)) { chain = SD.relaxChain(chain, "drop"); note = " (tuning left to the Pipeline)"; }
                 let r = await Fx.runChain(seg.channels, seg.sr, chain, env);
-                if (SD && prefs.guard !== false && SD.hasTune(chain)) {
+                if (SD && prefs.guard !== false && SD.hasTune(chain) && !chain.some((it) => it.userMode)) {
                     try {
                         const pcs = keyPcs(env && env.key), score = (ch) => SD.robotScore(ch[0], seg.sr, { pcs });
                         const before = score(seg.channels);
@@ -873,10 +873,15 @@
                         if (v.action === "soften") {
                             const c2 = SD.relaxChain(chain, "soften"), r2 = await Fx.runChain(seg.channels, seg.sr, c2, env), a2 = score(r2.channels), v2 = SD.judgeTune(before, a2);
                             if (v2.action === "keep") { chain = c2; r = r2; level = "soften"; v.why += " Now " + Math.round(a2.flatShare * 100) + "%."; }
-                            else v = Object.assign({}, v, { action: "drop" });
+                            else {
+                                // v2.44.3: one more, gentler step before giving up, so a take is not left untuned when a lighter tune would have passed
+                                const c2b = SD.relaxChain(chain, "gentle"), r2b = await Fx.runChain(seg.channels, seg.sr, c2b, env), a2b = score(r2b.channels), v2b = SD.judgeTune(before, a2b);
+                                if (v2b.action === "keep") { chain = c2b; r = r2b; level = "gentle"; v.why += " Eased off twice; now " + Math.round(a2b.flatShare * 100) + "%."; }
+                                else v = Object.assign({}, v, { action: "drop" });
+                            }
                         }
                         if (v.action === "drop") { const c3 = SD.relaxChain(chain0, "drop"); r = await Fx.runChain(seg.channels, seg.sr, c3, env); chain = c3; level = "drop"; }
-                        if (level !== "keep") note += " (tuning " + (level === "drop" ? "taken off" : "eased off") + ": it was making the take robotic)";
+                        if (level !== "keep") note += " (tuning " + (level === "drop" ? "taken off" : level === "gentle" ? "eased off a lot" : "eased off") + ": it was making the take robotic)";
                         doctorLog.push({ lane: who, level, why: v.why, flatBefore: before ? before.flatShare : null, flatAfter: after ? after.flatShare : null });
                     } catch (e) { console.warn("tune guard", e); }
                 }
@@ -934,6 +939,8 @@
                 // a backing harmony's place in the mix is decided from the beat and the voice (honoured while the lane is on Auto)
                 if (e.role === "harmony" && e.levelRel != null) { f.lane.autoRelDb = e.levelRel; f.lane.autoRelWhy = e.levelWhy || ""; }
                 done++; doneSec += w.sec; produced.push(e.clipId);
+                lanes().forEach((l) => l.clips.forEach((c) => { if (c.id === e.clipId) c.apProduced = true; }));          // v2.45.0: finished for real (the mark in apDone is made when the run STARTS)
+                try { if (window.VLAutosave) window.VLAutosave.touch(); } catch (saveErr) { /* v2.45.0: save after every finished lane, so a page the phone closes mid-run loses at most one lane */ }
                 say("Produced " + e.laneName + " (" + done + "/" + work.length + ")");
             };
             const stopIf = () => { if (sig && sig.aborted) { const c = new Error("Cancelled"); c.cancelled = true; throw c; } };
@@ -984,8 +991,10 @@
     async function apDoctorPass() {
         const eng = window.VLStudio && window.VLStudio.engine, SD = window.VLSongDoctor, SL = window.VLStudioLevels;
         if (!eng || !SD || !SD.planTakes || !Fx.P.match || !SL) return null;
-        const mains = lanes().filter((l) => l.type === "main" && l.clips.some((c) => c.buffer));
-        if (!mains.length) return null;
+        // A take this pass already handled is not handled again (running Auto-produce twice, or adding more takes and running it again, must not correct
+        // the same take twice); the balance below still looks at ALL the lead takes.
+        const mainsAll = lanes().filter((l) => l.type === "main" && l.clips.some((c) => c.buffer)), mains = mainsAll.filter((l) => !l.clips.every((c) => c.doctored));
+        if (!mainsAll.length) return null;
         const bi = (beat() && beat().info) || {}, target = SD.targetFor(bi.genreId || "universal", eng.TARGET_DB, eng.BAND_CENTRES, VOB_OFFSET_DB);
         const lvl = (l, orig) => SL.activeLevel(l.clips.filter((c) => c.buffer).map((c) => ({ data: (orig && c.original ? c.original.buffer : c.buffer).getChannelData(0), sr: c.buffer.sampleRate })));
         const catCh = (l) => { let n = 0; const parts = []; l.clips.forEach((c) => { if (c.buffer) { const d = c.buffer.getChannelData(0); parts.push(d); n += d.length; } }); const out = new Float32Array(n); let k = 0; parts.forEach((d) => { out.set(d, k); k += d.length; }); return out; };
@@ -997,8 +1006,7 @@
             const stats = SD.takeStats(x, sr), dev = SD.deviation(meas, target.toneDb, eng.BAND_CENTRES), faults = SD.diagnose(stats, dev, eng.BAND_CENTRES, target);
             takes.push({ id: l.name, lane: l, sr, devDb: dev, stats, faults, secs: stats ? stats.activeSec : l.clips.reduce((t, c) => t + (c.buffer ? c.buffer.duration : 0), 0), before: lvl(l, false), orig: lvl(l, true) });
         }
-        if (!takes.length) return null;
-        const plans = SD.planTakes(takes, { centres: eng.BAND_CENTRES }), report = { style: target.id, styleLabel: target.label, target: { voiceOverBeatDb: target.voiceOverBeatDb, source: target.source }, lanes: [] };
+        const plans = takes.length ? SD.planTakes(takes, { centres: eng.BAND_CENTRES }) : [], report = { style: target.id, styleLabel: target.label, target: { voiceOverBeatDb: target.voiceOverBeatDb, source: target.source }, lanes: [] };
         const hasTone = (t) => t.faults.some((f) => f.fix && f.fix.kind === "tone");
         for (let i = 0; i < takes.length; i++) {
             const t = takes[i], plan = plans[i], params = Object.assign({ amount: 100 }, plan.gains);
@@ -1016,6 +1024,7 @@
                 entry.done = true; entry.gains = plan.gains; entry.also = bits.slice(plan.needed ? 1 : 0);
             }
             report.lanes.push(entry);
+            t.lane.clips.forEach((c) => { c.doctored = true; });
         }
         // A tone fix must not make a take quieter. Producing a take lowers its level by about the same amount on every take without tone faults;
         // cutting energy from a faulty take lowered it about 4 dB MORE, which moved the other lanes (they are levelled against the lead). Bring each
@@ -1035,33 +1044,80 @@
             }
             report.lanes[i].levelKeptDb = +comp.toFixed(1);
         }
+        // Backing lanes (adlib, harmony, tag): RECORDING faults only (mains hum, rumble, a DC offset). They are NOT pulled toward the lead's tone target: a
+        // harmony is meant to be darker and less present than the lead, an adlib may be bright or filtered, and the brain already shapes each on purpose.
+        // (v2.43.0 pulled them toward the lead's target, which made them sound like more copies of the lead; fixed in v2.44.0.) Tone faults are reported
+        // for information only. Their level is left exactly as it was.
+        const backs = lanes().filter((l) => (l.type === "adlib" || l.type === "harmony" || l.type === "tag") && l.clips.some((c) => c.buffer) && !l.clips.every((c) => c.doctored));
+        for (const l of backs) {
+            const sr = l.clips[0].buffer.sampleRate, x = catCh(l), meas = eng.bandSpectrum([x], sr); if (!meas) continue;
+            const stats = SD.takeStats(x, sr), dev = SD.deviation(meas, target.toneDb, eng.BAND_CENTRES), faults = SD.diagnose(stats, dev, eng.BAND_CENTRES, target);
+            const entry = { lane: l.name, kind: l.type, faults: faults.map((f) => ({ id: f.id, label: f.label, severity: +f.severity.toFixed(2), value: f.value, unit: f.unit, corrected: !!f.fix && f.fix.kind !== "tone", note: f.note || (f.fix && f.fix.kind === "tone" ? "left as it is: backing parts are shaped differently from the lead" : null) })), done: false };
+            const hum = faults.find((f) => f.id === "hum"), hp = faults.filter((f) => f.fix && f.fix.kind === "hp").reduce((m, f) => Math.max(m, f.fix.hz), 0);
+            if (hum || hp) {
+                const params = { amount: 100 }; if (hum) params.hum = hum.fix.hz; if (hp) params.hp = hp;
+                const before = lvl(l, false), bits = []; if (params.hum) bits.push(params.hum + " Hz hum notched"); if (params.hp) bits.push("high-passed at " + params.hp + " Hz");
+                for (const c of l.clips) { if (!c.buffer) continue; const chs = []; for (let k = 0; k < c.buffer.numberOfChannels; k++) chs.push(c.buffer.getChannelData(k)); const r = await Fx.P.match.process(chs, c.buffer.sampleRate, params); bake(c, 0, c.buffer.length, r.channels, c.buffer.sampleRate, "Auto: VL Match (" + bits.join(", ") + ")", { match: {} }); }
+                const now = lvl(l, false), comp = Math.max(-6, Math.min(6, before.db - now.db));
+                if (before.db > -100 && now.db > -100 && Math.abs(comp) >= 0.5) { const k = Math.pow(10, comp / 20); for (const c of l.clips) { if (!c.buffer) continue; const out = []; for (let ch = 0; ch < c.buffer.numberOfChannels; ch++) { const d = c.buffer.getChannelData(ch), o = new Float32Array(d.length); for (let n = 0; n < d.length; n++) o[n] = d[n] * k; out.push(o); } bake(c, 0, c.buffer.length, out, c.buffer.sampleRate, "Auto: level kept (" + (comp >= 0 ? "+" : "") + comp.toFixed(1) + " dB)", { levelKeptDb: comp }); } entry.levelKeptDb = +comp.toFixed(1); }
+                entry.done = true; entry.also = bits;
+            }
+            (report.backing = report.backing || []).push(entry);
+            l.clips.forEach((c) => { c.doctored = true; });
+        }
+        // Smoothness (report only): how steady each lead take is. A take that is much less steady than the others is named, with the numbers, and
+        // compared with how it was recorded; nothing is changed (whether it is "shaky" or just the voice is a decision for ears).
+        try {
+            if (SD.smoothness) {
+                const sms = mainsAll.map((l) => ({ id: l.name, lane: l, sr: l.clips[0].buffer.sampleRate, sm: SD.smoothness(catCh(l), l.clips[0].buffer.sampleRate) }));
+                const flags = SD.compareSmoothness(sms);
+                flags.forEach((f) => { const z = sms.find((q) => q.id === f.id); let n = 0; const parts = []; z.lane.clips.forEach((c) => { const b = c.original ? c.original.buffer : c.buffer; if (b) { const d = b.getChannelData(0); parts.push(d); n += d.length; } }); const o = new Float32Array(n); let k = 0; parts.forEach((d) => { o.set(d, k); k += d.length; }); f.asRecorded = SD.smoothness(o, z.sr); });
+                const r1 = (v) => +v.toFixed(1);
+                report.smoothness = { takes: sms.filter((z) => z.sm).map((z) => ({ lane: z.id, vibratoCents: r1(z.sm.vibCents), midCents: r1(z.sm.midCents), fastCents: r1(z.sm.fastCents), loudnessDb: +z.sm.loudDb.toFixed(2), voicedSec: r1(z.sm.voicedSec) })), lessSteady: flags };
+            }
+        } catch (e) { console.warn("smoothness", e); }
         // Balance: loudness OVER THE BEAT of each lead take, brought together inside the style's window
         const bb = beat() && beat().buffer, api = window.VLDAW && window.VLDAW.api;
         if (bb && api && api.laneGain) {
             const bch = bb.getChannelData(0), vo = [];
-            takes.forEach((t, i) => {
-                t.lane.beatTrimDb = 0;
-                if (t.sr !== bb.sampleRate) return;
-                const v = SD.voiceOverBeatDb(timeline(t.lane, t.sr), bch, t.sr); if (!v) return;
-                const g = api.laneGain(t.lane), gdb = g && g.db != null ? g.db : 0;
-                vo.push({ id: t.id, vobDb: v.vobDb + gdb, secs: t.secs, lane: t.lane, idx: i, rawDb: v.vobDb, gainDb: gdb });
+            mainsAll.forEach((lane) => {
+                lane.beatTrimDb = 0;
+                const sr = lane.clips[0].buffer.sampleRate; if (sr !== bb.sampleRate) return;
+                const v = SD.voiceOverBeatDb(timeline(lane, sr), bch, sr); if (!v) return;
+                const g = api.laneGain(lane), gdb = g && g.db != null ? g.db : 0, secs = lane.clips.reduce((t, c) => t + (c.buffer ? c.buffer.duration : 0), 0), ti = takes.findIndex((t) => t.lane === lane);
+                vo.push({ id: lane.name, vobDb: v.vobDb + gdb, secs, lane, idx: ti, rawDb: v.vobDb, gainDb: gdb });
             });
             if (vo.length >= 2) {
                 // Only the RELATIVE balance is meaningful here: the Pipeline's mix raises the whole vocal by an amount that is not known yet (lane-level voice-over-beat
                 // reads about -1 dB on a song that ends at +8), so the style's loudness window (finished-mix terms) is used later, by the producer check, not now.
                 const bp = SD.planBalance(vo, null);
-                vo.forEach((x) => { const trim = bp.trims[x.id] || 0; x.lane.beatTrimDb = trim; Object.assign(report.lanes[x.idx], { overBeatDb: +x.vobDb.toFixed(1), balanceTrimDb: trim }); });
+                vo.forEach((x) => { const trim = bp.trims[x.id] || 0; x.lane.beatTrimDb = trim; if (x.idx >= 0 && report.lanes[x.idx]) Object.assign(report.lanes[x.idx], { overBeatDb: +x.vobDb.toFixed(1), balanceTrimDb: trim }); });
                 report.balance = { refDb: +bp.refDb.toFixed(1), relativeOnly: true, moved: bp.moved.map((m) => ({ lane: m.id, trimDb: m.trimDb })) };
                 if (bp.moved.length && api.renderLanes) api.renderLanes();
-            } else vo.forEach((x) => Object.assign(report.lanes[x.idx], { overBeatDb: +x.vobDb.toFixed(1) }));
+            } else vo.forEach((x) => { if (x.idx >= 0 && report.lanes[x.idx]) Object.assign(report.lanes[x.idx], { overBeatDb: +x.vobDb.toFixed(1) }); });
         }
         return report;
     }
+    // v2.44.4: change ONE lane's tuning after Autopilot (lane menu "Tuning"). The lane goes back to the take as recorded and Autopilot produces just
+    // that lane again with the person's choice. A clip with notes fixed by hand is never touched (that would throw their work away).
+    async function apRetuneLane(lane) {
+        if (apBusy || !lane) return "busy";
+        const POL = window.VLAutoPolicy; let skipped = 0, n = 0;
+        for (const clip of lane.clips) {
+            if (!clip.buffer) continue;
+            if (POL && POL.handPitched && POL.handPitched(clip)) { skipped++; continue; }
+            if (clip.original && clip.original.buffer) { clip.buffer = clip.original.buffer; clip.duration = clip.original.duration; clip.fxLog = []; clip.fxHistory = []; delete clip.original; }
+            apDone.delete(clip); n++;
+        }
+        if (!n) return skipped ? "hand" : false;
+        const r = await apRunNow();
+        return r;
+    }
     async function apRunNow() {
-        if (apBusy || !apOn() || !D) return false;
-        const b = beat(); if (!b || !b.buffer) return false;
+        if (apBusy || !apOn() || !D) { window.__apWhy = "busy=" + apBusy + " on=" + apOn() + " D=" + !!D; return false; }
+        const b = beat(); if (!b || !b.buffer) { window.__apWhy = "no beat"; return false; }
         const fresh = lanes().filter((l) => l.clips.some((c) => c.buffer && !apDone.has(c)));
-        if (!fresh.length) return false;
+        if (!fresh.length) { window.__apWhy = "nothing fresh (lanes " + lanes().length + ")"; return false; }
         apBusy = true;
         let ran = false, cancelled = false, produced = [];
         const marked = [];
@@ -1090,7 +1146,7 @@
         return cancelled ? "cancelled" : ran;
     }
     window.VLFxRack = { st, select, paint: paintSel, realign: () => { if (st.pv) schedule(); }, openEffects: () => { if (st.sel) select(Object.assign({}, st.sel, { openPanel: true })); }, autoPlugin, autoThis, addPlugin };      // also lets tests drive the rack without pointer gestures
-    window.VLStudioAutopilot = { get doctor() { return doctorLog; }, get lastMatch() { return st.doctorReport ? st.doctorReport.lanes : null; }, get report() { return st.doctorReport || null; }, markDone: (c) => apDone.add(c), isDone: (c) => apDone.has(c), runNow: apRunNow, get on() { return apOn(); }, get busy() { return apBusy; }, set: apSet };
+    window.VLStudioAutopilot = { retuneLane: apRetuneLane, get doctor() { return doctorLog; }, get lastMatch() { return st.doctorReport ? st.doctorReport.lanes : null; }, get report() { return st.doctorReport || null; }, markDone: (c) => apDone.add(c), isDone: (c) => apDone.has(c), runNow: apRunNow, get on() { return apOn(); }, get busy() { return apBusy; }, set: apSet };
 
     // ------------------------------------------------------------------ boot
     function init() {

@@ -410,7 +410,7 @@
         return {
             beat: beat.buffer ? { buffer: beat.buffer, name: beat.name, bpm: beat.bpm || 0, keyLabel: beat.info && beat.info.key ? beat.info.key.label : (beat.key && beat.key.label) || null, noMelody: beat.noMelody === true, corrected: !!(beat.info && beat.info.source && (beat.info.source.bpm === "set by you" || beat.info.source.key === "set by you")) } : null,
             lanes: lanes.map((l) => Object.assign(plain(l, ["clips", "armed"]), {
-                clips: l.clips.map((c) => Object.assign(plain(c, ["buffer", "file", "blob", "fxHistory", "original"]), { buffer: c.buffer, produced: !!(ap && ap.isDone && ap.isDone(c)) }))   // (v2.41.0: "original" holds an AudioBuffer for Undo; it cannot be stored, and left in it made every autosave of a produced project fail)
+                clips: l.clips.map((c) => Object.assign(plain(c, ["buffer", "file", "blob", "fxHistory", "original"]), { buffer: c.buffer, produced: !!(ap && ap.isDone && ap.isDone(c) && c.apProduced) }))   // (v2.41.0: "original" holds an AudioBuffer for Undo; it cannot be stored, and left in it made every autosave of a produced project fail)
             })),
             melody: melody && melody.buffer ? { buffer: melody.buffer, on: melody.on !== false, seed: melody.seed, opts: melody.opts, report: melody.report, notes: melody.notes } : null,
             playhead, zoom
@@ -429,11 +429,13 @@
             const lane = Object.assign({}, l, { armed: false, clips: [] });
             (l.clips || []).forEach((c) => {
                 const clip = Object.assign({}, c); delete clip.produced;
+                if (c.origBuffer) clip.original = { buffer: c.origBuffer, duration: c.origDuration || c.origBuffer.duration };      // v2.43.0: "Reset to original" works after a restore
+                delete clip.origBuffer; delete clip.origDuration;
                 const wav = audioBufferToWav(clip.buffer);
                 clip.file = new File([wav], (lane.name || "lane").replace(/\s+/g, "_") + "_" + (clip.name || "take").replace(/\s+/g, "_") + ".wav", { type: "audio/wav" });
                 clip.blob = clip.file;
                 lane.clips.push(clip);
-                if (c.produced && ap && ap.markDone) ap.markDone(clip);
+                if (c.produced && ap && ap.markDone) { ap.markDone(clip); clip.apProduced = true; }
             });
             lanes.push(lane);
         });
@@ -724,6 +726,18 @@
                     Object.keys(ST).map((k) => '<option value="' + k + '"' + (k === cur ? " selected" : "") + ">" + ST[k].label + "</option>").join("") +
                     "</select></div>";
             }
+            const TUNE_MODES = { auto: "Auto", off: "Off (as sung)", light: "Light", natural: "Natural", full: "Full (snap to key)" };
+            const tuneCur = lane.tuneMode || "auto";
+            const PANS = { "-0.75": "Left 75", "-0.5": "Left 50", "-0.25": "Left 25", "0": "Center", "0.25": "Right 25", "0.5": "Right 50", "0.75": "Right 75" };
+            const panHtml = lane.type === "main" || lane.type === "harmony" ? "" : '<div class="lane-harmony-wrap" title="Where this lane sits left to right in the mix sent to the Pipeline. Center keeps it as it is.">' +
+                '<label class="lane-level-label">Pan</label>' +
+                '<select class="lane-harmony-select" data-act="pan" aria-label="Pan for ' + escapeAttr(lane.name) + '">' +
+                Object.keys(PANS).map((k) => '<option value="' + k + '"' + (Number(k) === (lane.pan || 0) ? " selected" : "") + ">" + PANS[k] + "</option>").join("") + "</select></div>";
+            const tuneHtml = '<div class="lane-harmony-wrap" title="Tuning for this lane only. Auto = what Autopilot decided. Changing it re-does just this lane from the take as recorded (a clip with notes you fixed by hand is left alone).">' +
+                '<label class="lane-level-label">Tuning</label>' +
+                '<select class="lane-harmony-select" data-act="tunemode" aria-label="Tuning for ' + escapeAttr(lane.name) + '">' +
+                Object.keys(TUNE_MODES).map((k) => '<option value="' + k + '"' + (k === tuneCur ? " selected" : "") + ">" + TUNE_MODES[k] + "</option>").join("") +
+                "</select></div>";
             row.innerHTML =
                 '<div class="studio-lane-head">' +
                 '<span class="lane-color" style="background:' + lane.color + '"></span>' +
@@ -737,7 +751,7 @@
                 levelOpts +
                 "</select>" +
                 autoHint +
-                harmHtml + adlibHtml +
+                harmHtml + adlibHtml + tuneHtml + panHtml +
                 "</div>" +
                 '<div class="lane-btns">' +
                 '<button type="button" class="lane-btn' + (lane.armed ? " is-on" : "") + '" data-act="arm" title="Arm for record" aria-label="Arm for record">' + (window.VLI ? VLI("record", 14) : "R") + '</button>' +
@@ -791,6 +805,24 @@
             if (levelSel) {
                 levelSel.addEventListener("change", (e) => setMixLevel(lane.id, e.target.value));
                 levelSel.addEventListener("click", (e) => e.stopPropagation());
+            }
+            const panSel = row.querySelector('[data-act="pan"]');
+            if (panSel) {
+                panSel.addEventListener("click", (e) => e.stopPropagation());
+                panSel.addEventListener("change", (e) => { lane.pan = Number(e.target.value) || 0; status(lane.name + (lane.pan ? " panned " + (lane.pan < 0 ? "left " : "right ") + Math.round(Math.abs(lane.pan) * 100) : " centred") + " (used when you send to Pipeline)"); });
+            }
+            const tuneSel = row.querySelector('[data-act="tunemode"]');
+            if (tuneSel) {
+                tuneSel.addEventListener("click", (e) => e.stopPropagation());
+                tuneSel.addEventListener("change", async (e) => {
+                    lane.tuneMode = e.target.value === "auto" ? undefined : e.target.value;
+                    const ap = window.VLStudioAutopilot;
+                    if (!ap || !ap.retuneLane || !lane.clips.some((c) => c.buffer)) { status(lane.name + ": tuning set to " + e.target.value + " (used when Autopilot runs)"); return; }
+                    status(lane.name + ": redoing its tuning…");
+                    const r = await ap.retuneLane(lane);
+                    renderLanes();
+                    status(r === "hand" ? lane.name + " has notes you fixed by hand, so I left it exactly as it is." : r === "busy" ? "Autopilot is busy; try again in a moment." : lane.name + ": tuning set to " + e.target.value + ".");
+                });
             }
             const adSel = row.querySelector('[data-act="adlibstyle"]');
             if (adSel) {
@@ -1660,19 +1692,26 @@
 
     /** Composite every non-muted lane onto one mono vocal, with per-lane mix levels. */
     // The lead on its own, on the composite's timeline, exactly as recorded (the lead lane is never gained).
-    async function renderLeadReference(mainLane, length, sr) {
+    // The lead on its own, on the composite's timeline. v2.43.2: EVERY lead lane that is in the mix, each at the level it has in the mix (a song with
+    // two singers, or one singer on several lanes, has its lead spread over several "Main vocal" lanes; the reference used to follow only the first
+    // one, so the harmony duck and the adlib "sit back" ignored most of the lead). `leadLanes` = lanes, or one lane (as before, at unity).
+    async function renderLeadReference(leadLanes, length, sr, gainOf) {
+        const list = Array.isArray(leadLanes) ? leadLanes : [leadLanes];
         const leadCtx = new OfflineAudioContext(1, length, sr);
-        for (const clip of mainLane.clips) {
-            if (!clip.buffer) continue;
-            const src = leadCtx.createBufferSource();
-            src.buffer = clip.buffer;
-            if (window.VLAuto && window.VLAuto.has(mainLane)) {
-                // the lead as it sounds in this mix, including the volume rides you drew
-                const lg = leadCtx.createGain();
-                window.VLAuto.schedule(lg.gain, mainLane, 1, Math.max(0, clip.start), clip.start + clip.duration, Math.max(0, clip.start));
+        for (const lane of list) {
+            const base = gainOf ? gainOf(lane) : 1;
+            for (const clip of lane.clips) {
+                if (!clip.buffer) continue;
+                const src = leadCtx.createBufferSource();
+                src.buffer = clip.buffer;
+                const lg = leadCtx.createGain(); lg.gain.value = base;
+                if (window.VLAuto && window.VLAuto.has(lane)) {
+                    // the lead as it sounds in this mix, including the volume rides you drew
+                    window.VLAuto.schedule(lg.gain, lane, base, Math.max(0, clip.start), clip.start + clip.duration, Math.max(0, clip.start));
+                }
                 src.connect(lg); lg.connect(leadCtx.destination);
-            } else src.connect(leadCtx.destination);
-            src.start(Math.max(0, clip.start));
+                src.start(Math.max(0, clip.start));
+            }
         }
         return leadCtx.startRendering();
     }
@@ -1793,7 +1832,7 @@
                         if (r.notes && r.notes.length) { buf = bufferFromChannels(r.channels, buf.sampleRate); adlibCount++; if (!adlibWhy) adlibWhy = (r.why ? r.why + ": " : "") + r.notes.join(" + "); }
                     } catch (err) { console.warn("Adlib look failed", err); }
                 }
-                items.push({ lane, clip, buf, gLin, harm: isHarm, produced: !!(ap && ap.isDone && ap.isDone(clip)) });
+                items.push({ lane, clip, buf, gLin, harm: isHarm, backing: isAdlib, autoLevel: (lane.mixLevel || defaultMixLevel(lane.type)) === "auto", produced: !!(ap && ap.isDone && ap.isDone(clip)) });
             }
             if (adlibCount) report.push(lane.name + ": " + adlibWhy + (adlibCount > 1 ? " (" + adlibCount + " takes)" : ""));
         }
@@ -1805,7 +1844,7 @@
         items.forEach((it) => { dur = Math.max(dur, it.clip.start + it.buf.duration); });
         const length = Math.max(1, Math.ceil(dur * sr));
         // Stereo only when an FX Rack effect (or a backing look) made a clip stereo (widener, doubler, chorus...). Plain mono sessions render as before.
-        const wantStereo = items.some((it) => it.buf.numberOfChannels > 1);
+        const wantStereo = items.some((it) => it.buf.numberOfChannels > 1 || (it.lane.pan && !it.harm));
         const nch = wantStereo ? 2 : 1;
         const offline = new OfflineAudioContext(nch, length, sr);
         const place = (ctx, it) => {
@@ -1815,7 +1854,10 @@
             gain.gain.value = it.gLin;
             if (window.VLAuto && window.VLAuto.has(it.lane)) window.VLAuto.schedule(gain.gain, it.lane, it.gLin, Math.max(0, it.clip.start), it.clip.start + it.buf.duration, Math.max(0, it.clip.start));
             src.connect(gain);
-            gain.connect(ctx.destination);
+            // v2.44.4: a backing lane the person panned (lane menu "Pan") is placed left or right (equal-power); a stereo take keeps its own width around it
+            const pan = !it.harm && it.lane.pan ? Math.max(-1, Math.min(1, it.lane.pan)) : 0;
+            if (pan && ctx.createStereoPanner) { const sp = ctx.createStereoPanner(); sp.pan.value = pan; gain.connect(sp); sp.connect(ctx.destination); }
+            else gain.connect(ctx.destination);
             src.start(Math.max(0, it.clip.start));
         };
 
@@ -1823,8 +1865,37 @@
         let leadRef = null;
         const leadIn = !!(mainLane && active.includes(mainLane) && mainLane.clips.some((c) => c.buffer));
         if (leadIn && (active.length > 1 || items.some((it) => it.harm))) {
-            try { leadRef = await renderLeadReference(mainLane, length, sr); }
+            try {
+                const leadLanes = active.filter((l) => l.type === "main" && l.clips.some((c) => c.buffer));
+                leadRef = await renderLeadReference(leadLanes.length > 1 ? leadLanes : mainLane, length, sr, leadLanes.length > 1 ? (l) => { const r = resolveLaneGain(l, mainDb); return r.lin > 0 ? r.lin : 0; } : null);
+            }
             catch (leadErr) { console.warn("Lead reference render failed", leadErr); leadRef = null; }
+        }
+
+        // 2b. v2.43.2 sit back: adlibs / tags that sing OVER the lead go further back and duck under it (see VLBacking.sitBack)
+        if (polish && leadRef && BK.sitBack) {
+            try {
+                const leadCh = leadRef.getChannelData(0), leadAct = BK.leadActivity(leadCh, sr), shareAct = BK.leadActivity(leadCh, sr, { belowActiveDb: 30 });
+                let leadSec = 0; { const w = Math.max(64, Math.round(0.05 * sr)); for (let a = 0; a + w <= leadCh.length; a += w) { let e = 0; for (let i = a; i < a + w; i++) e += leadCh[i] * leadCh[i]; if (BK.linDb(Math.sqrt(e / w)) > -50) leadSec += w / sr; } }
+                const laneSec = new Map(); items.forEach((it) => { if (it.backing) laneSec.set(it.lane, (laneSec.get(it.lane) || 0) + it.buf.duration); });
+                const said = new Set();
+                for (const it of items) {
+                    if (!it.backing) continue;
+                    const r = BK.sitBack(channelsFromBuffer(it.buf).map((c) => Float32Array.from(c)), it.buf.sampleRate, leadAct, Math.round(Math.max(0, it.clip.start) * sr), { leadSec, soundingSecLane: laneSec.get(it.lane), shareAct });
+                    if (!r.notes.length) continue;
+                    it.buf = bufferFromChannels(r.channels, it.buf.sampleRate);
+                    if (it.autoLevel) it.gLin *= BK.dbLin(-r.extraDb);
+                    if (!said.has(it.lane)) { said.add(it.lane); report.push(it.lane.name + " " + r.notes[0] + (it.autoLevel ? "" : " (level left as you set it)")); }
+                }
+                // 2c. the backing layers TOGETHER must stay behind the lead (v2.43.2 backing budget): a shared cut if their summed power is too close to it
+                const bud = BK.backingBudget(leadCh, items.filter((it) => it.backing).map((it) => ({ ch: Float32Array.from(it.buf.getChannelData(0)), start: Math.round(Math.max(0, it.clip.start) * sr), gLin: it.gLin })), sr, {});
+                if (bud.medianDb !== null) {
+                    if (bud.cutDb > 0) {
+                        items.forEach((it) => { if (it.backing && it.autoLevel) it.gLin *= BK.dbLin(-bud.cutDb); });
+                        report.push("Backing layers together sat " + bud.medianDb.toFixed(1) + " dB under the lead while it sings, so all of them went a shared " + bud.cutDb + " dB further back (so stacking more layers can't swamp it)");
+                    } else report.push("Backing layers together sit " + bud.medianDb.toFixed(1) + " dB under the lead while it sings: within budget");
+                }
+            } catch (sbErr) { console.warn("Sit back failed", sbErr); }
         }
 
         // 3. the harmony bus: all harmony lanes treated once, together
@@ -1865,6 +1936,7 @@
         const name = active.length === 1
             ? active[0].name.replace(/\s+/g, "_") + "_comp.wav"
             : "VoxloopStudio_composite_" + active.length + "lanes.wav";
+        window.__vlCompositeReport = report.slice();          // what the last send did to each lane (the report in the Studio sheet; also lets a test read it)
         return {
             file: new File([wav], name, { type: "audio/wav" }),
             report,
@@ -1970,9 +2042,25 @@
                 }
             } catch (e) { console.warn("could not carry the corrected key to the Pipeline", e); }
             window.__vlFromStudio = true;                                       // Autopilot asks "Autopilot or Manual?" instead of starting by itself
+            // v2.43.2: "Vocals: Sung / Rapped" (Studio) beats the app's own guess for the whole song; Auto leaves the measurement in charge.
+            try { const vk = document.getElementById("studio-voice-kind"), v = vk ? vk.value : "auto"; if (window.VLState) window.VLState.voiceOverride = v === "sung" || v === "rapped" ? { delivery: v } : null; } catch (e) { /* the choice is optional */ }
+            window.__vlCompositeFile = composite.file;          // the vocal that was just sent (lets a test read what the Pipeline gets)
             assignFile(els.vocalInput, composite.file, els.vocalFileName);
             assignFile(els.beatFileInput, beatFile, els.beatFileName);
             if (window.VLState) window.VLState.studioStack = composite.stack || null;
+            // v2.43.0: when each lead take is singing, so the Tune step can offer "tune these takes" (a take left unticked keeps its pitch as performed)
+            try {
+                const SDa = window.VLSongDoctor;
+                if (SDa && SDa.activityRanges && window.VLState) {
+                    window.VLState.singerLanes = lanes.filter((l) => l.type === "main" && l.clips.some((c) => c.buffer)).map((l) => {
+                        const sr = l.clips[0].buffer.sampleRate; let end = 0; l.clips.forEach((c) => { if (c.buffer) end = Math.max(end, c.start + c.buffer.duration); });
+                        const tl = new Float32Array(Math.ceil(end * sr) + 1); l.clips.forEach((c) => { if (!c.buffer) return; const d = c.buffer.getChannelData(0), o = Math.floor(c.start * sr); for (let i = 0; i < d.length && o + i < tl.length; i++) tl[o + i] += d[i]; });
+                        const names = Array.from(new Set(l.clips.map((c) => (c.name || "").replace(/\.[a-z0-9]+$/i, "")).filter(Boolean)));
+                        return { name: l.name, label: names.length ? names.slice(0, 2).join(" + ") : l.name, ranges: SDa.activityRanges(tl, sr), delivery: l.voiceInfo ? l.voiceInfo.delivery : null, score: l.voiceInfo ? l.voiceInfo.score : null, overridden: !!(l.voiceInfo && l.voiceInfo.overridden) };
+                    }).filter((x) => x.ranges.length);
+                    window.dispatchEvent(new CustomEvent("vl-singers-changed"));
+                }
+            } catch (e) { console.warn("could not work out when each take is singing", e); }
             refreshRoles();
             setMode("pipeline");
             const summary = composite.report.length
@@ -2110,7 +2198,9 @@
             setAdlibStyle: (id, style) => { const l = lanes.find((x) => x.id === id); if (l) { l.adlibStyle = style; renderLanes(); } },
             MAX_LANES,
             // used by the FX Rack (fxrack.js)
-            api: { laneGain: (l) => resolveLaneGain(l, mainReferenceDb()), renderLanes, updateTotals, refreshRoles, ensureCtx, makeRecEngine, status, pause: pauseTransport, drawRuler, pxPerSec, timelineWidth, totalDuration, renderMix, refreshAutomation, getPlayhead: () => playhead, setPlayhead: (v) => { playhead = Math.max(0, v); updatePlayheadUi(); }, isPlaying: () => isPlaying, reschedule: () => { if (isPlaying && !isRecording) scheduleFrom(playhead); }, setZoom, getZoom: () => zoom, setActiveLane, getActiveLane: () => activeLaneId, audioBufferToWav, uid, setBeatInfo, snapTime, gridInfo, getMelody: () => melody, setMelody, snapshotProject, restoreProject, isEmpty: () => !beat.buffer && !lanes.some((l) => l.clips.length) }
+            // v2.44.3: the Vocals picker decides at once, not only when the song is sent (Studio's own lane analysis reads it too)
+            _voicePicker: (document.addEventListener("change", (e) => { const t = e.target; if (t && t.id === "studio-voice-kind" && window.VLState) { const v = t.value; window.VLState.voiceOverride = v === "sung" || v === "rapped" ? { delivery: v } : null; } }), true),
+            api: { lastCompositeReport: () => (window.__vlCompositeReport || []).slice(), laneGain: (l) => resolveLaneGain(l, mainReferenceDb()), renderLanes, updateTotals, refreshRoles, ensureCtx, makeRecEngine, status, pause: pauseTransport, drawRuler, pxPerSec, timelineWidth, totalDuration, renderMix, refreshAutomation, getPlayhead: () => playhead, setPlayhead: (v) => { playhead = Math.max(0, v); updatePlayheadUi(); }, isPlaying: () => isPlaying, reschedule: () => { if (isPlaying && !isRecording) scheduleFrom(playhead); }, setZoom, getZoom: () => zoom, setActiveLane, getActiveLane: () => activeLaneId, audioBufferToWav, uid, setBeatInfo, snapTime, gridInfo, getMelody: () => melody, setMelody, snapshotProject, restoreProject, isEmpty: () => !beat.buffer && !lanes.some((l) => l.clips.length) }
         };
     }
 

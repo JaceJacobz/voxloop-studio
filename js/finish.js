@@ -44,7 +44,7 @@
 
     // ------------------------------------------------------------------ the page
     const CARDS = [
-        { id: "timing", title: "Timing", what: "Nudges words that land a little off the beat onto it. Words far from the beat are left as you sang them.", stops: Core.TIMING_STOPS, cost: ["prep", "tune", "mix"] },
+        { id: "timing", title: "Timing", what: "Nudges words that land a little off the beat onto it. Fast runs are lined up with 32nd notes, and words that fall between the beat lines are pulled part of the way, never more than 45 ms.", stops: Core.TIMING_STOPS, cost: ["prep", "tune", "mix"] },
         { id: "tune", title: "Tuning", what: "How strongly sung notes are pulled onto the notes of the beat's key.", stops: Core.TUNE_STOPS, cost: ["tune", "mix"] },
         { id: "depth", title: "Voice depth", what: "Makes the voice sound bigger and older without changing its pitch. Good if it sounds light or thin.", stops: Core.DEPTH_STOPS, cost: ["mix"] },
         { id: "loud", title: "Vocal loudness", what: "Moves your voice up or down against the beat. The whole song stays the same loudness.", stops: Core.LOUD_STOPS, cost: ["mix"] }

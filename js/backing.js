@@ -320,5 +320,59 @@
         return { channels: cur, notes };
     }
 
-    return { dbLin, linDb, activeRmsDb, leadActivity, duckAndCarve, glue, humanize, echoThrow, radio, chorus, phrases, sungShare, STYLES, autoStyle, treatAdlib, room, treatHarmonyBus };
+
+    // ---- sit back (v2.43.2) -------------------------------------------------------------------------------
+    // An adlib or tag that sings OVER the lead (not in its gaps) is a second voice on the same words. At the usual adlib level it reads as "many
+    // vocals, one a bit quieter" and, because two takes never share pitch and vibrato exactly, the pair beats. A producer sits such a layer further
+    // back: lower, and out of the way while the lead sings. Measured, per clip: the share of the clip's sounding time that falls while the lead is
+    // singing. Below 25% (a real adlib, in the gaps) nothing changes. Above it the clip goes up to `maxDb` lower (in proportion to the share, plus
+    // `longDb` more if it sounds for a big part of the whole lead, which makes it a double rather than an adlib) and ducks under the lead.
+    // leadAct = leadActivity() of the lead on the composite's timeline (what the duck follows); o.shareAct = a more generous leadActivity (the lead
+    // counts as singing down to quiet phrases) used only to decide whether a clip overlaps the lead; startSample = where this clip begins on that timeline.
+    function sitBack(ch, sr, leadAct, startSample, o) {
+        o = Object.assign({ minShare: 0.25, maxDb: 4, longDb: 1.5, leadSec: 0, longShare: 0.35, swingDb: 4, carveDb: 3.5 }, o || {});
+        const none = { channels: ch, share: 0, extraDb: 0, soundingSec: 0, notes: [] };
+        if (!leadAct || !leadAct.length) return none;
+        const m = mono(ch), win = Math.max(64, Math.round(0.05 * sr)); let total = 0, over = 0;
+        for (let a = 0; a + win <= m.length; a += win) {
+            let e = 0; for (let i = a; i < a + win; i++) e += m[i] * m[i];
+            if (linDb(Math.sqrt(e / win)) <= -50) continue;
+            total++; let act = 0; for (let i = a; i < a + win; i++) act += (o.shareAct || leadAct)[startSample + i] || 0;
+            if (act / win > 0.5) over++;
+        }
+        const soundingSec = total * win / sr, share = total ? over / total : 0;
+        if (share < o.minShare) return Object.assign({}, none, { share, soundingSec });
+        const laneSec = o.soundingSecLane || soundingSec, long = o.leadSec > 0 && laneSec > o.longShare * o.leadSec;
+        const extraDb = Math.round((Math.min(o.maxDb, o.maxDb * share) + (long ? o.longDb : 0)) * 2) / 2;
+        const slice = new Float32Array(m.length); for (let i = 0; i < m.length; i++) slice[i] = leadAct[startSample + i] || 0;
+        const channels = duckAndCarve(ch, sr, slice, { swingDb: o.swingDb, carveDb: o.carveDb });
+        return { channels, share, extraDb, soundingSec, long, notes: ["sits " + extraDb + " dB further back and under the lead while it sings (" + Math.round(share * 100) + "% of it sounds with the lead" + (long ? ", and it runs for much of the song like a double" : "") + ")"] };
+    }
+
+    // ---- backing budget (v2.43.2) ------------------------------------------------------------------------
+    // However many adlib / tag / double lanes are stacked, together they must stay behind the lead. sitBack() treats each lane on its own; this looks
+    // at them ALL at once: while the lead sings, the summed power of every backing layer (at the gains they will have in the mix) is compared with the
+    // lead's. If its typical (median) value is above `budgetDb` the layers get a shared cut, at most `maxCutDb`. leadCh = the lead on the composite's
+    // timeline; items = [{ ch: mono Float32Array, start: sample, gLin }]. Returns { medianDb, cutDb, frames }.
+    function backingBudget(leadCh, items, sr, o) {
+        o = Object.assign({ budgetDb: -6, maxCutDb: 4, frameSec: 0.05, minFrames: 20 }, o || {});
+        const w = Math.max(64, Math.round(o.frameSec * sr)), nF = Math.floor(leadCh.length / w);
+        const lead = new Float32Array(nF), back = new Float32Array(nF);
+        for (let f = 0; f < nF; f++) { let e = 0; for (let i = f * w; i < (f + 1) * w; i++) e += leadCh[i] * leadCh[i]; lead[f] = e / w; }
+        for (const it of items) {
+            const g2 = (it.gLin || 0) * (it.gLin || 0); if (!g2) continue;
+            for (let a = 0; a + w <= it.ch.length; a += w) {
+                const fi = Math.round(((it.start || 0) + a) / w); if (fi < 0 || fi >= nF) continue;
+                let e = 0; for (let i = a; i < a + w; i++) e += it.ch[i] * it.ch[i]; back[fi] += e / w * g2;
+            }
+        }
+        const r = [];
+        for (let f = 0; f < nF; f++) if (linDb(Math.sqrt(lead[f])) > -50 && back[f] > 0) r.push(10 * Math.log10(back[f] / lead[f]));
+        if (r.length < o.minFrames) return { medianDb: null, cutDb: 0, frames: r.length };
+        r.sort((x, y) => x - y); const medianDb = r[r.length >> 1];
+        const cutDb = Math.round(Math.max(0, Math.min(o.maxCutDb, medianDb - o.budgetDb)) * 2) / 2;
+        return { medianDb, cutDb, frames: r.length };
+    }
+
+    return { backingBudget, sitBack, dbLin, linDb, activeRmsDb, leadActivity, duckAndCarve, glue, humanize, echoThrow, radio, chorus, phrases, sungShare, STYLES, autoStyle, treatAdlib, room, treatHarmonyBus };
 });

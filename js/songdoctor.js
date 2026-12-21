@@ -96,10 +96,11 @@
             if (it.type === "tune") {
                 if (level === "drop") continue;
                 const p = Object.assign({}, it.params);
-                p.amount = Math.round((p.amount == null ? 100 : p.amount) * 0.5);
-                p.flex = Math.max(p.flex == null ? 6 : p.flex, 40);
-                p.speed = Math.min(300, Math.round((p.speed == null ? 60 : p.speed) * 1.6));
-                p.humanize = Math.max(p.humanize == null ? 40 : p.humanize, 70);
+                p.amount = Math.round((p.amount == null ? 100 : p.amount) * (level === "gentle" ? 0.4 : 0.5));
+                p.flex = Math.max(p.flex == null ? 6 : p.flex, level === "gentle" ? 60 : 40);
+                p.speed = Math.min(300, Math.max(Math.round((p.speed == null ? 60 : p.speed) * 1.6), level === "gentle" ? 120 : 0));
+                p.humanize = Math.max(p.humanize == null ? 40 : p.humanize, level === "gentle" ? 85 : 70);
+                p.landing = "natural";      // v2.44.3: an eased-off tune no longer keeps "exact landing", which is what made the take flat in the first place
                 out.push(Object.assign({}, it, { params: p, reason: ((it.reason || "") + " (eased off: it was making the take robotic)").trim() }));
                 continue;
             }
@@ -207,7 +208,7 @@
     // windows below are starting points chosen from how these styles are generally mixed and from ONE finished song the singer approved; they
     // were not measured from a library of finished records. They are plain constants so they can be calibrated (see targetFor).
 
-    const MATCH_CENTRES = [320, 500, 800, 1300, 2000, 3200, 5000, 8000];      // the bands the VL Match plugin has (same as studio.js)
+    const MATCH_CENTRES = [160, 320, 500, 800, 1300, 2000, 3200, 5000, 8000];      // the bands the VL Match plugin has (same as studio.js)
     const STYLES = {
         universal: { label: "Universal", tone: [], vob: [6.5, 10.5], crest: [8, 15], snr: 18 },
         rap: { label: "Rap / Hip-Hop", tone: [[200, 500, -1.0], [2000, 5000, 1.0], [8000, 16000, -1.5]], vob: [7.0, 10.5], crest: [8, 14], snr: 18 },
@@ -271,6 +272,7 @@
     // The faults a vocal take can have, each with how bad it is (0..1) and what, if anything, Voxloop does about it.
     //   fix.kind "tone"  -> corrected by the take plan (match EQ);  "hum"/"hp" -> notch / high-pass in the same step;  null -> reported, not fixable here
     const TONE_FAULTS = [
+        { id: "boomy", label: "boomy (too much 100-200 Hz)", lo: 100, hi: 200, sign: 1, thr: 4, ramp: 6 },   // v2.44.7: was not looked for at all
         { id: "muddy", label: "muddy (too much 160-320 Hz)", lo: 150, hi: 320, sign: 1, thr: 4, ramp: 6 },
         { id: "boxy", label: "boxy (too much 320-650 Hz)", lo: 320, hi: 650, sign: 1, thr: 4, ramp: 6 },
         { id: "nasal", label: "nasal / honky (too much 800 Hz-1.6 kHz)", lo: 800, hi: 1600, sign: 1, thr: 4, ramp: 6 },
@@ -312,7 +314,7 @@
     //            are from the target (a pair of takes that agree with each other but are both off the target should be pulled to the target,
     //            not left agreeing with each other's flaws)
     function planTakes(takes, options) {
-        const o = Object.assign({ strength: 0.6, maxCut: -4.5, maxBoost: 3, deadband: 1.0, minGap: 1.5, centres: null, alphaMin: 0.3, alphaMax: 0.9 }, options || {});
+        const o = Object.assign({ strength: 0.8, maxCut: -8, maxBoost: 3, deadband: 1.0, minGap: 1.5, centres: null, alphaMin: 0.3, alphaMax: 0.9 }, options || {});
         const C = o.centres, idx = []; C.forEach((f, i) => { if (f >= 250 && f <= 12700) idx.push(i); });
         const gapOf = (dev) => idx.reduce((s, i) => s + Math.abs(dev[i]), 0) / idx.length;
         // how far the WORST stretch of the tone is from the target (three neighbouring bands): a boxy or dull take has one bad region, and an
@@ -333,7 +335,7 @@
             const around = (f) => { let t = 0, c = 0; C.forEach((fc, i) => { if (Math.abs(Math.log2(fc / f)) <= 1 / 3 + 1e-6) { t += diff[i]; c++; } }); return c ? t / c : 0; };
             const noisy = x.t.stats && x.t.stats.snrDb != null && x.t.stats.snrDb < 15;       // never boost the top of a noisy take: it lifts the hiss
             const gains = {};
-            MATCH_CENTRES.forEach((f) => { let g = clamp(o.strength * around(f), o.maxCut, o.maxBoost); if (noisy && f >= 5000 && g > 0) g = 0; if (Math.abs(g) < o.deadband) g = 0; gains["g" + f] = rnd(g); });
+            MATCH_CENTRES.forEach((f) => { let g = clamp(o.strength * around(f), o.maxCut, o.maxBoost); if (f < 250 && g > 0) g = 0; /* the low band only ever CUTS: boosting it makes a take boomy */ if (noisy && f >= 5000 && g > 0) g = 0; if (Math.abs(g) < o.deadband) g = 0; gains["g" + f] = rnd(g); });
             let as = 0, ac = 0; C.forEach((f, i) => { if (f >= 10000 && f <= 12700) { as += diff[i]; ac++; } });
             let air = clamp(o.strength * (as / (ac || 1)), o.maxCut, noisy ? 0 : 2); if (Math.abs(air) < o.deadband) air = 0; gains.air = rnd(air);
             const remaining = idx.reduce((s, i) => s + Math.abs(diff[i]), 0) / idx.length;
@@ -367,6 +369,174 @@
         return { refDb: ref, trims, moved };
     }
 
-    root.VLSongDoctor = { LIMITS, robotScore, judgeTune, relaxChain, hasTune, leadReference, nearestOffCents, parseRanges, blendRanges, sectionBalance, describeSections, STYLES, MATCH_CENTRES, targetFor, deviation, takeStats, diagnose, TONE_FAULTS, LIMITS_FAULT, planTakes, voiceOverBeatDb, planBalance, bandDb };
+    // ---- Per-take tuning: when is each lead take singing? ---------------------------------------------------------------------------------
+    // x: mono Float32Array on the song's own time (a lane timeline). Returns [{from,to}] seconds where it is singing: frames within 35 dB of its loudest
+    // (and above -50 dBFS), gaps shorter than a second joined, blips under 0.3 s dropped.
+    function activityRanges(x, sr, opts) {
+        const o = Object.assign({ frameSec: 0.1, belowPeakDb: 35, floorDb: -50, joinSec: 1.0, minSec: 0.3 }, opts || {});
+        const N = Math.max(1, Math.round(o.frameSec * sr)), nF = Math.floor(x.length / N), db = new Float64Array(nF); let peak = -200;
+        for (let f = 0; f < nF; f++) { let s2 = 0; for (let i = f * N, e = i + N; i < e; i++) s2 += x[i] * x[i]; db[f] = 10 * Math.log10(s2 / N + 1e-20); if (db[f] > peak) peak = db[f]; }
+        const thr = Math.max(o.floorDb, peak - o.belowPeakDb), raw = []; let a = -1;
+        for (let f = 0; f <= nF; f++) { const on = f < nF && db[f] >= thr; if (on && a < 0) a = f; if (!on && a >= 0) { raw.push({ from: a * o.frameSec, to: f * o.frameSec }); a = -1; } }
+        return mergeRanges(raw, o.joinSec).filter((r) => r.to - r.from >= o.minSec);
+    }
+    function mergeRanges(ranges, joinSec) {
+        const r = ranges.slice().sort((p, q) => p.from - q.from), out = [];
+        for (const x of r) { const last = out[out.length - 1]; if (last && x.from <= last.to + (joinSec || 0)) last.to = Math.max(last.to, x.to); else out.push({ from: x.from, to: x.to }); }
+        return out;
+    }
+    // everything in [0,total] that is NOT inside the given ranges
+    function complementRanges(ranges, total) {
+        const m = mergeRanges(ranges, 0), out = []; let t = 0;
+        for (const r of m) { if (r.from > t) out.push({ from: t, to: Math.min(r.from, total) }); t = Math.max(t, r.to); }
+        if (t < total) out.push({ from: t, to: total });
+        return out.filter((r) => r.to > r.from);
+    }
+
+    // ---- Translation: will the finished mix hold up on other speakers? -----------------------------------------------------------------------
+    // This cannot HEAR a phone or a car. It measures the finished mix for the things that make a mix fall apart on them, and reports plainly.
+    //   mono       summed to mono (a phone, a club system, a smart speaker) a mix with a phase problem loses level and can lose the voice
+    //   phone      a small speaker plays nothing under about 150 Hz: how much of the mix's energy is down there is how much it loses
+    //   car/boom   a lot of energy under 60 Hz booms in a car and eats headroom on a big system
+    //   width      much more energy in the sides than in the middle collapses on a phone and sounds hollow in mono
+    function translation(chs, sr, opts) {
+        const o = Object.assign({ monoLossDb: -3, phoneLossDb: 6, subShareDb: -8, sideOverMidDb: 0 }, opts || {});
+        const L = chs[0], R = chs.length > 1 ? chs[1] : chs[0], N = 8192, hop = 16384, n = Math.min(L.length, R.length);
+        if (n < N * 4) return null;
+        const bandSum = (P, lo, hi) => { let t = 0; for (let k = Math.max(1, Math.floor(lo * N / sr)); k <= Math.min(N / 2 - 1, Math.ceil(hi * N / sr)); k++) t += P[k]; return t; };
+        const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
+        const Pm = new Float64Array(N / 2), Ps = new Float64Array(N / 2), Pl = new Float64Array(N / 2), Pr = new Float64Array(N / 2), re = new Float64Array(N), im = new Float64Array(N);
+        let frames = 0;
+        const acc = (sel, P) => { for (let i = 0; i < N; i++) { re[i] = sel(i) * w[i]; im[i] = 0; } fft(re, im); for (let k = 0; k < N / 2; k++) P[k] += re[k] * re[k] + im[k] * im[k]; };
+        for (let st = 0; st + N <= n; st += hop) { acc((i) => (L[st + i] + R[st + i]) / 2, Pm); acc((i) => (L[st + i] - R[st + i]) / 2, Ps); acc((i) => L[st + i], Pl); acc((i) => R[st + i], Pr); frames++; }
+        const dB = (x) => 10 * Math.log10(x + 1e-20), full = (P) => bandSum(P, 20, 20000);
+        const out = [];
+        // mono: power of (L+R)/2 against the average power of the two channels (0 dB when both are identical, -inf when they cancel)
+        const monoLoss = dB(full(Pm)) - dB((full(Pl) + full(Pr)) / 2);
+        if (chs.length > 1 && monoLoss < o.monoLossDb) out.push({ id: "mono", severity: clamp((o.monoLossDb - monoLoss) / 9 + 0.3, 0.3, 1), value: +monoLoss.toFixed(1), label: "Summed to mono (a phone, a club system, a smart speaker) the mix loses " + Math.abs(monoLoss).toFixed(1) + " dB: parts of it are out of phase between left and right." });
+        // phone: loudness lost when everything under 150 Hz and over 8 kHz is gone
+        const tot = full(Pm) + full(Ps), keep = bandSum(Pm, 150, 8000) + bandSum(Ps, 150, 8000), phoneLoss = dB(tot) - dB(keep);
+        if (phoneLoss > o.phoneLossDb) out.push({ id: "phone", severity: clamp((phoneLoss - o.phoneLossDb) / 8 + 0.3, 0.3, 1), value: +phoneLoss.toFixed(1), label: "On a phone speaker (nothing under about 150 Hz) the mix loses " + phoneLoss.toFixed(1) + " dB, because most of its energy is bass. The voice and the rest should carry it there." });
+        const sub = dB(bandSum(Pm, 30, 60)) - dB(tot);
+        if (sub > o.subShareDb) out.push({ id: "boom", severity: clamp((sub - o.subShareDb) / 6 + 0.3, 0.3, 1), value: +sub.toFixed(1), label: "A lot of the energy sits under 60 Hz (" + sub.toFixed(1) + " dB of the total): it can boom in a car and eat headroom on a big system." });
+        const sideMid = dB(full(Ps)) - dB(full(Pm));
+        if (chs.length > 1 && sideMid > o.sideOverMidDb) out.push({ id: "wide", severity: clamp(sideMid / 6 + 0.3, 0.3, 1), value: +sideMid.toFixed(1), label: "The sides carry more energy than the middle (" + sideMid.toFixed(1) + " dB): very wide, and it will sound hollow on a phone or in mono." });
+        return { findings: out, monoLossDb: monoLoss, phoneLossDb: phoneLoss, subShareDb: sub, sideOverMidDb: sideMid };
+    }
+    function describeTranslation(t) { return t && t.findings.length ? t.findings.map((f) => "Producer check (translation): " + f.label + " Reported only.") : []; }
+
+    // ---- Smoothness: is a take steady? ---------------------------------------------------------------------------------------------------------
+    // Added after a listener said a mix "was not smooth, like shaking". Measured in isolation, none of the processing stages added shake (timing warp,
+    // tuning, the Studio effects and the noise clean-up each changed fast pitch wobble by under 1.5 cents), so the first question is how steady each take
+    // is to begin with. Pitch wobble is read inside steady voiced runs (at least half a second) from the tune engine's tracker, with the slow trend
+    // (note changes, slow drift) removed and any reading more than 60 cents off the trend thrown away: those are tracker errors (octave slips), which
+    // on the first attempt made a harmless stage look like it tripled the wobble.
+    //   vibCents   wobble at vibrato speed (4-8 Hz)        midCents   8-12 Hz        fastCents   12-30 Hz         loudDb  loudness wobble 4-8 Hz
+    // A natural voice (measured on a synthetic singer and on real takes) has vibrato of 15-25 cents and almost nothing above 12 Hz; a take that is
+    // shaky shows up as wobble at 8 Hz and above, and loudness wobble. This is REPORTED, never fixed automatically: whether it is "shaky" or simply
+    // a voice is a decision for ears.
+    function smoothness(x, sr, opts) {
+        opts = opts || {};
+        const eng = opts.engine || (root.createTuneEngine ? root.createTuneEngine() : null);
+        if (!eng || !eng.trackPitch) return null;
+        const t = eng.trackPitch(x, sr, {}), n = t.midi.length, hopS = t.hop / (t.sampleRate || sr), fsT = 1 / hopS;
+        const ok = (k) => isFinite(t.midi[k]) && t.midi[k] > 33 && t.midi[k] < 100 && (!t.conf || t.conf[k] >= 0.5);
+        const env = (k) => { let s2 = 0, c = 0; for (let j = k * t.hop, e = Math.min(x.length, (k + 1) * t.hop); j < e; j++) { s2 += x[j] * x[j]; c++; } return 10 * Math.log10(s2 / Math.max(1, c) + 1e-12); };
+        const acc = { v: 0, m: 0, f: 0, l: 0, n: 0 }, W = 35;
+        const detr = (v) => v.map((val, k) => { let s = 0, c = 0; for (let m = Math.max(0, k - (W >> 1)); m <= Math.min(v.length - 1, k + (W >> 1)); m++) { s += v[m]; c++; } return val - s / c; });
+        const band = (v, lo, hi) => { let nn = 1; while (nn < v.length) nn <<= 1; nn = Math.max(nn, 256); const re = new Float64Array(nn), im = new Float64Array(nn); for (let i = 0; i < v.length; i++) re[i] = v[i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (v.length - 1))); fft(re, im); let p = 0; for (let k = 1; k < nn / 2; k++) { const f = k * fsT / nn; if (f >= lo && f <= hi) p += re[k] * re[k] + im[k] * im[k]; } return p / (nn * v.length / 2); };
+        let i = 0;
+        while (i < n) {
+            if (!ok(i)) { i++; continue; }
+            let j = i; while (j < n && ok(j)) j++;
+            if (j - i >= Math.round(0.5 / hopS)) {
+                const c = [], e = []; for (let k = i; k < j; k++) { c.push(t.midi[k] * 100); e.push(env(k)); }
+                const rc = detr(c).map((v) => clamp(v, -60, 60)), re_ = detr(e), len = rc.length;
+                acc.v += band(rc, 4, 8) * len; acc.m += band(rc, 8, 12) * len; acc.f += band(rc, 12, 30) * len; acc.l += band(re_, 4, 8) * len; acc.n += len;
+            }
+            i = j;
+        }
+        const voicedSec = acc.n * hopS;
+        if (voicedSec < (opts.minVoicedSec == null ? 2 : opts.minVoicedSec)) return null;
+        const r = (v) => Math.sqrt(v / acc.n);
+        return { vibCents: r(acc.v), midCents: r(acc.m), fastCents: r(acc.f), loudDb: r(acc.l), voicedSec };
+    }
+    // takes: [{ id, sm }] (sm from smoothness). A take is "less steady than the others" when its wobble at 8 Hz and above is at least twice the others'
+    // (median) and clearly above what a natural voice has (12 cents), or its loudness wobble is at least twice the others' and over 1.5 dB.
+    function compareSmoothness(takes) {
+        const t = takes.filter((x) => x && x.sm), out = [];
+        if (t.length < 2) return out;
+        const med = (a) => { const s = a.slice().sort((p, q) => p - q), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+        t.forEach((x) => {
+            const others = t.filter((y) => y !== x), fast = x.sm.midCents + x.sm.fastCents, ofast = med(others.map((y) => y.sm.midCents + y.sm.fastCents)), oloud = med(others.map((y) => y.sm.loudDb));
+            const shaky = fast >= 12 && fast >= 2 * ofast, tremolo = x.sm.loudDb >= 1.5 && x.sm.loudDb >= 2 * oloud;
+            if (shaky || tremolo) out.push({ id: x.id, shaky, tremolo, fastCents: +fast.toFixed(1), othersFastCents: +ofast.toFixed(1), loudDb: +x.sm.loudDb.toFixed(2), othersLoudDb: +oloud.toFixed(2),
+                why: x.id + " is less steady than the other lead takes: " + (shaky ? "its pitch wobbles " + fast.toFixed(0) + " cents at 8 Hz and above (the others " + ofast.toFixed(0) + ")" : "") + (shaky && tremolo ? " and " : "") + (tremolo ? "its loudness wobbles " + x.sm.loudDb.toFixed(1) + " dB (the others " + oloud.toFixed(1) + ")" : "") + ". Reported only: it may simply be the voice." });
+        });
+        return out;
+    }
+
+
+    // ---- phrase guard (v2.43.2) ----------------------------------------------------------------------------------
+    // The Pipeline's tuner works on the whole vocal at once, and nothing checked what it did to each phrase. On the real song it produced (a) a
+    // 0.2 s glitch where the tuned pitch sat at three times the sung one, and (b) stretches of fast singing moved 30-50 cents with extra stair-steps,
+    // which is what "robotic" sounds like. midiO / midiT = the pitch tracks (semitones, NaN = unvoiced) of the vocal before and after tuning, on the
+    // same frames. Each `win` seconds is judged on its own and handed back untuned if (1) a run of frames moved more than `glitchCents` (a correction
+    // never legitimately moves a note that far: v2.44.5 raised this from 150, which flagged ordinary key-snapping (a note a semitone or two off the
+    // key) and put about 70% of the song back untuned; the real glitches measured 1200-1950), or (2) the tuned pitch jumps in steps (> `jumpCents` between neighbouring frames) at least
+    // `jumpDelta` more times a second than the sung one did, or (3) it was moved by `shiftMed` cents or more (median) AND became flatter by
+    // `flatDelta` or more (a larger share of frames that do not move at all). Returns { revert: [{from, to, why}], judged }.
+    function phraseGuard(midiO, midiT, hopSec, o) {
+        o = Object.assign({ win: 1.0, glitchCents: 400, glitchFrames: 3, jumpCents: 35, jumpDelta: 2, shiftMed: 25, flatDelta: 0.05, flatCents: 3, minVoiced: 0.35 }, o || {});
+        const n = Math.min(midiO.length, midiT.length), W = Math.max(8, Math.round(o.win / hopSec)), out = [];
+        let judged = 0;
+        for (let a = 0; a + W <= n; a += W) {
+            const sh = [], dO = [], dT = []; let run = 0, maxRun = 0, voiced = 0, prevO = NaN, prevT = NaN;
+            for (let i = a; i < a + W; i++) {
+                const mo = midiO[i], mt = midiT[i], ok = isFinite(mo) && isFinite(mt);
+                if (!ok) { run = 0; prevO = prevT = NaN; continue; }
+                voiced++;
+                const d = Math.abs(mt - mo) * 100; sh.push(d);
+                if (d > o.glitchCents) { run++; if (run > maxRun) maxRun = run; } else run = 0;
+                if (isFinite(prevO)) { dO.push(Math.abs(mo - prevO) * 100); dT.push(Math.abs(mt - prevT) * 100); }
+                prevO = mo; prevT = mt;
+            }
+            if (voiced < o.minVoiced * W || dO.length < 10) continue;
+            judged++;
+            const secs = W * hopSec, jmp = (arr) => arr.filter((x) => x > o.jumpCents).length / secs / 2, flat = (arr) => arr.filter((x) => x < o.flatCents).length / arr.length;
+            sh.sort((x, y) => x - y); const med = sh[sh.length >> 1];
+            let why = "";
+            if (maxRun >= o.glitchFrames) why = "a glitch: the tuned pitch jumped far from the sung one";
+            else if (jmp(dT) - jmp(dO) >= o.jumpDelta) why = "tuning added pitch steps";
+            else if (med >= o.shiftMed && flat(dT) - flat(dO) >= o.flatDelta) why = "heavy correction that made it flatter";
+            if (why) out.push({ from: a * hopSec, to: (a + W) * hopSec, why });
+        }
+        const merged = [];
+        out.forEach((r) => { const l = merged[merged.length - 1]; if (l && r.from - l.to < 0.01) { l.to = r.to; if (l.why.indexOf(r.why) < 0) l.why += "; " + r.why; } else merged.push(Object.assign({}, r)); });
+        return { revert: merged, judged };
+    }
+
+
+    // ---- per-singer voice verdict (v2.44.5) --------------------------------------------------------------------
+    // Voice ID used to give ONE label for the whole song (the mix of every lead lane). A song with a rapper and a singer, or one singer who raps
+    // one verse, got an average that fitted nobody. Each lead lane is judged on its own audio in Studio; this combines them: a lane that is clearly
+    // rapped is left as performed (unticked in "Tune these takes"), the rest decide the song's label (all sung = sung, anything else = mixed). All
+    // lanes rapped = rapped. Fewer than two judged lanes, or a Vocals choice made by the person, leaves the whole-song label alone (returns null).
+    // lanes = [{ label, ranges: [{from,to}], delivery, overridden }]
+    function singerVerdict(lanes) {
+        const known = (lanes || []).filter((l) => /^(sung|mixed|rapped)$/.test(l.delivery || ""));
+        if (known.length < 2 || known.some((l) => l.overridden)) return null;
+        const secs = (l) => (l.ranges || []).reduce((t, r) => t + Math.max(0, r.to - r.from), 0);
+        const rapped = known.filter((l) => l.delivery === "rapped"), rest = known.filter((l) => l.delivery !== "rapped");
+        let delivery;
+        if (!rest.length) delivery = "rapped";
+        else delivery = rest.every((l) => l.delivery === "sung") ? "sung" : "mixed";
+        const skip = rest.length ? rapped : [];
+        const parts = known.map((l) => l.label + ": " + l.delivery);
+        return { delivery, skip: skip.map((l) => l.label), perSinger: known.map((l) => ({ label: l.label, delivery: l.delivery, secs: Math.round(secs(l)) })),
+            note: "Judged singer by singer (" + parts.join(", ") + "), so the song is read as " + delivery + (skip.length ? "; " + skip.map((l) => l.label).join(" and ") + " left exactly as performed (rapped)" : "") + "." };
+    }
+
+    root.VLSongDoctor = { singerVerdict, phraseGuard, LIMITS, robotScore, judgeTune, relaxChain, hasTune, leadReference, nearestOffCents, parseRanges, blendRanges, sectionBalance, describeSections, smoothness, compareSmoothness, translation, describeTranslation, activityRanges, mergeRanges, complementRanges, STYLES, MATCH_CENTRES, targetFor, deviation, takeStats, diagnose, TONE_FAULTS, LIMITS_FAULT, planTakes, voiceOverBeatDb, planBalance, bandDb };
     if (typeof module !== "undefined" && module.exports) module.exports = root.VLSongDoctor;
 })(typeof window !== "undefined" ? window : globalThis);

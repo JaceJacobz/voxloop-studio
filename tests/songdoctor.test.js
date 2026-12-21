@@ -75,4 +75,62 @@ check("the inputs are not changed", Math.abs(orig[0][0] - 0.2) < 1e-6 && Math.ab
     const msg = SD.describeSections(hot);
     check("the report says when, how much, and that it was left alone", msg.length === 1 && /0:30/.test(msg[0]) && /hotter/.test(msg[0]) && /Left as it is/.test(msg[0]), msg[0] ? msg[0].slice(0, 110) : "");
 }
+
+// ---- per-take tuning: when is each take singing
+{
+    const sr2 = 8000, N2 = sr2 * 30, x = new Float32Array(N2);
+    const burst = (a, b, amp) => { for (let i = Math.floor(a * sr2); i < Math.floor(b * sr2); i++) x[i] = amp * Math.sin(2 * Math.PI * 300 * i / sr2); };
+    burst(2, 6, 0.3); burst(6.4, 9, 0.3); burst(20, 24, 0.3); burst(26, 26.15, 0.3);
+    const ar = SD.activityRanges(x, sr2);
+    check("a take's singing is found as time ranges, with gaps under a second joined and blips dropped", ar.length === 2 && Math.abs(ar[0].from - 2) < 0.15 && Math.abs(ar[0].to - 9) < 0.15 && Math.abs(ar[1].from - 20) < 0.15 && Math.abs(ar[1].to - 24) < 0.15, JSON.stringify(ar.map((r) => [+r.from.toFixed(1), +r.to.toFixed(1)])));
+    check("silence has no singing", SD.activityRanges(new Float32Array(N2), sr2).length === 0);
+    const cr = SD.complementRanges([{ from: 2, to: 9 }, { from: 20, to: 24 }], 30);
+    check("the complement is everything else", cr.length === 3 && cr[0].from === 0 && cr[0].to === 2 && cr[1].from === 9 && cr[1].to === 20 && cr[2].from === 24 && cr[2].to === 30);
+    check("complement of nothing is the whole song, of everything is nothing", SD.complementRanges([], 30).length === 1 && SD.complementRanges([{ from: 0, to: 30 }], 30).length === 0);
+    check("overlapping ranges are merged", SD.mergeRanges([{ from: 1, to: 5 }, { from: 4, to: 8 }, { from: 10, to: 12 }], 0).length === 2);
+    const keep = SD.blendRanges([new Float32Array(N2).fill(0.2)], [new Float32Array(N2).fill(0.8)], SD.complementRanges([{ from: 2, to: 9 }], 30), sr2, 0.3)[0];
+    check("excluding a take leaves its stretch exactly as performed and tunes the rest", Math.abs(keep[Math.floor(5 * sr2)] - 0.2) < 1e-6 && Math.abs(keep[Math.floor(15 * sr2)] - 0.8) < 1e-6);
+}
+
+// ---- translation: will it hold up on other speakers?
+{
+    const sr2 = 22050, N2 = sr2 * 12, tone = (hz, amp, ph) => { const a = new Float32Array(N2); for (let i = 0; i < N2; i++) a[i] = amp * Math.sin(2 * Math.PI * hz * i / sr2 + (ph || 0)); return a; };
+    const add = (...xs) => { const o = new Float32Array(N2); xs.forEach((x) => { for (let i = 0; i < N2; i++) o[i] += x[i]; }); return o; };
+    const voiceish = add(tone(440, 0.1), tone(880, 0.07), tone(1760, 0.05)), bass = tone(50, 0.25), bassNo = tone(50, 0.02);
+    const good = SD.translation([add(voiceish, tone(70, 0.05)), add(voiceish, tone(70, 0.05))], sr2);
+    check("a mono-compatible mix with the energy where a phone can play it has no translation findings", good && good.findings.length === 0, good ? JSON.stringify(good.findings.map((f) => f.id)) : "null");
+    const oop = SD.translation([voiceish, voiceish.map((v) => -v)], sr2);
+    check("a mix whose right channel is out of phase loses level in mono, and says so", oop && oop.findings.some((f) => f.id === "mono") && oop.monoLossDb < -10, oop ? oop.monoLossDb.toFixed(1) + " dB" : "null");
+    const heavy = SD.translation([add(voiceish, bass), add(voiceish, bass)], sr2);
+    check("a mix that is mostly bass loses a lot on a phone speaker and may boom", heavy && heavy.findings.some((f) => f.id === "phone") && heavy.findings.some((f) => f.id === "boom"), heavy ? heavy.phoneLossDb.toFixed(1) + " dB" : "null");
+    const wide = SD.translation([add(voiceish, tone(300, 0.2, 0)), add(voiceish, tone(300, 0.2, Math.PI * 0.99))], sr2);
+    check("a mix with far more energy in the sides than the middle is called very wide", wide && wide.findings.some((f) => f.id === "wide"), wide ? wide.sideOverMidDb.toFixed(1) + " dB" : "null");
+    check("a mono file is never called out of phase or wide", (() => { const r = SD.translation([voiceish], sr2); return r && !r.findings.some((f) => f.id === "mono" || f.id === "wide"); })());
+    check("too little audio gives no verdict", SD.translation([new Float32Array(1000)], sr2) === null);
+    check("every finding reads as a sentence and says it is only reported", SD.describeTranslation(heavy).every((l) => /Producer check \(translation\)/.test(l) && /Reported only/.test(l) && l.length > 60));
+}
+
+// ---- smoothness: is a take steady?
+{
+    const sr2 = 44100, mk = (wobHz, wobC) => { const plan = []; for (let i = 0; i < 10; i++) { const f = S.midiHz(57 + [0, 2, 4, 5, 7][i % 5]); plan.push({ t0: 0.1 + i * 1.0, dur: 0.9, vowel: i % 5, hz: (tt) => f * Math.pow(2, ((22 * Math.sin(2 * Math.PI * 5.5 * tt)) + (wobHz ? wobC * Math.sin(2 * Math.PI * wobHz * tt) : 0)) / 1200) }); } return S.render(plan, { seed: 4, sr: sr2 }).x; };
+    const nat = SD.smoothness(mk(0, 0), sr2, { engine: eng }), wob = SD.smoothness(mk(14, 28), sr2, { engine: eng });
+    check("a natural voice (vibrato about 5.5 Hz) has vibrato and almost nothing above 12 Hz", nat && nat.vibCents > 8 && nat.fastCents < 4 && nat.midCents < 4, nat ? "vib " + nat.vibCents.toFixed(1) + " mid " + nat.midCents.toFixed(1) + " fast " + nat.fastCents.toFixed(1) : "null");
+    check("a 14 Hz pitch wobble of 28 cents is measured as fast wobble, well above the natural voice", wob && wob.fastCents > nat.fastCents + 8, wob ? "fast " + wob.fastCents.toFixed(1) + " (natural " + nat.fastCents.toFixed(1) + ")" : "null");
+    const trem = mk(0, 0).map((v, i) => v * (1 + 0.25 * Math.sin(2 * Math.PI * 6 * i / sr2))), st = SD.smoothness(trem, sr2, { engine: eng });
+    check("a 6 Hz tremolo of about 2 dB shows up as loudness wobble", st && nat && st.loudDb > nat.loudDb + 0.8, st ? st.loudDb.toFixed(2) + " dB vs " + nat.loudDb.toFixed(2) : "null");
+    check("too little voiced audio gives no verdict, and no tracker gives null", SD.smoothness(new Float32Array(sr2 * 3), sr2, { engine: eng }) === null && SD.smoothness(mk(0, 0), sr2, { engine: {} }) === null);
+    const sm = (v, m, f, l) => ({ vibCents: v, midCents: m, fastCents: f, loudDb: l, voicedSec: 20 });
+    const cmp = SD.compareSmoothness([{ id: "a", sm: sm(15, 3, 2, 0.5) }, { id: "b", sm: sm(16, 4, 3, 0.6) }, { id: "c", sm: sm(25, 14, 20, 0.7) }]);
+    check("a take with at least twice the others' fast wobble (and over 12 cents) is called less steady", cmp.length === 1 && cmp[0].id === "c" && cmp[0].shaky && !cmp[0].tremolo && /less steady/.test(cmp[0].why) && /Reported only/.test(cmp[0].why), cmp[0] ? cmp[0].why.slice(0, 80) : "none");
+    check("a take with a loudness wobble twice the others' and over 1.5 dB is called out for tremolo", (() => { const r = SD.compareSmoothness([{ id: "a", sm: sm(15, 3, 2, 0.5) }, { id: "b", sm: sm(15, 3, 2, 2.2) }]); return r.length === 1 && r[0].id === "b" && r[0].tremolo; })());
+    check("similar takes are not flagged, a single take cannot be compared, and a voice that is wobbly everywhere is not singled out", SD.compareSmoothness([{ id: "a", sm: sm(15, 3, 2, 0.5) }, { id: "b", sm: sm(16, 4, 3, 0.6) }]).length === 0 && SD.compareSmoothness([{ id: "a", sm: sm(15, 3, 2, 0.5) }]).length === 0 && SD.compareSmoothness([{ id: "a", sm: sm(15, 14, 20, 2) }, { id: "b", sm: sm(16, 15, 21, 2.1) }]).length === 0);
+}
+// ---- v2.44.3: eased-off tuning no longer lands exactly; a "gentle" step exists before giving up
+{
+  const chain = [{ type: "tune", params: { amount: 100, speed: 30, flex: 6, humanize: 40, landing: "exact", vibrato: 0 } }];
+  const soft = SD.relaxChain(chain, "soften")[0].params, gentle = SD.relaxChain(chain, "gentle")[0].params;
+  check("soften stops exact landing", soft.landing === "natural" && soft.amount === 50, JSON.stringify(soft));
+  check("gentle is lighter than soften and slower", gentle.landing === "natural" && gentle.amount === 40 && gentle.speed >= 120 && gentle.flex >= 60 && gentle.humanize >= 85, JSON.stringify(gentle));
+  check("drop still removes the tune", SD.relaxChain(chain, "drop").length === 0);
+}
 console.log(bad ? "\n" + bad + " FAILED" : "\nall song doctor checks passed"); process.exit(bad ? 1 : 0);

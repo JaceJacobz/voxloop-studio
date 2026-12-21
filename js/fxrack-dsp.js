@@ -759,7 +759,7 @@
         easy: ["amount"],
         params: [
             R("amount", "How much", 0, 100, 1, 100, " %", { easyLabel: "How much to match" }),
-            R("g320", "320 Hz", -8, 8, 0.5, 0, " dB", {}), R("g500", "500 Hz", -8, 8, 0.5, 0, " dB", {}), R("g800", "800 Hz", -8, 8, 0.5, 0, " dB", {}),
+            R("g160", "160 Hz (boom)", -8, 8, 0.5, 0, " dB", {}), R("g320", "320 Hz", -8, 8, 0.5, 0, " dB", {}), R("g500", "500 Hz", -8, 8, 0.5, 0, " dB", {}), R("g800", "800 Hz", -8, 8, 0.5, 0, " dB", {}),
             R("g1300", "1.3 kHz", -8, 8, 0.5, 0, " dB", {}), R("g2000", "2 kHz", -8, 8, 0.5, 0, " dB", {}), R("g3200", "3.2 kHz", -8, 8, 0.5, 0, " dB", {}),
             R("g5000", "5 kHz", -8, 8, 0.5, 0, " dB", {}), R("g8000", "8 kHz", -8, 8, 0.5, 0, " dB", {}), R("air", "Air shelf (10 kHz)", -8, 8, 0.5, 0, " dB", {}),
             R("hp", "High-pass (0 = off)", 0, 250, 5, 0, " Hz", {}), R("hum", "Hum notch (0 = off; 50 or 60)", 0, 60, 1, 0, " Hz", {})
@@ -767,7 +767,7 @@
         presets: { "Default": {} },
         async process(ch, sr, p) {
             const k = clamp((p.amount == null ? 100 : p.amount) / 100, 0, 1), nodes = [];
-            [320, 500, 800, 1300, 2000, 3200, 5000, 8000].forEach((f) => { const g = (p["g" + f] || 0) * k; if (Math.abs(g) > 0.05) nodes.push(["peaking", f, 1.0, g]); });
+            [160, 320, 500, 800, 1300, 2000, 3200, 5000, 8000].forEach((f) => { const g = (p["g" + f] || 0) * k; if (Math.abs(g) > 0.05) nodes.push(["peaking", f, 1.0, g]); });
             const air = (p.air || 0) * k; if (Math.abs(air) > 0.05) nodes.push(["highshelf", 10000, 0.7071, air]);
             if ((p.hp || 0) > 0) nodes.unshift(["highpass", p.hp, 0.7071, 0]);                                  // rumble / DC: not scaled by "How much"
             if ((p.hum || 0) > 0) for (let h = 1; h <= 4; h++) nodes.push(["notch", p.hum * h, 25, 0]);          // mains hum and its first three harmonics
@@ -919,6 +919,10 @@
         process(ch, sr, p) {
             const n = ch[0].length, w = p.width / 100;
             let L = ch[0], Rr = ch.length > 1 ? ch[1] : null;
+            // v2.44.0: a mono recording saved as a stereo file (the same signal in both channels: Voice Memos, phone recorders, most home recordings) has no
+            // side signal, so the stereo path widened nothing at all (measured: side energy stayed at -228 to -241 dB at any width). Channels that differ by
+            // less than 1% of the power (-20 dB) are treated as the mono source they are, and get the delay spread below.
+            if (Rr) { let pm = 0, ps = 0; const step = Math.max(1, (n / 200000) | 0); for (let i = 0; i < n; i += step) { const a = 0.5 * (L[i] + Rr[i]), d = 0.5 * (L[i] - Rr[i]); pm += a * a; ps += d * d; } if (ps < 0.01 * pm) { L = new Float32Array(n); for (let i = 0; i < n; i++) L[i] = 0.5 * (ch[0][i] + Rr[i]); Rr = null; } }
             const mid = new Float32Array(n), side = new Float32Array(n);
             if (Rr) {
                 for (let i = 0; i < n; i++) { mid[i] = 0.5 * (L[i] + Rr[i]); side[i] = 0.5 * (L[i] - Rr[i]); }
@@ -1046,14 +1050,19 @@
             const ir = makeIR(sr, p);
             const tail = ir[0].length / sr;
             const wetOnly = p.ret && String(p.ret).indexOf("return") === 0;
-            const out = await runOffline(mono(ch) ? [mono(ch)] : ch, sr, tail, 2, (ctx, src) => {
+            // v2.44.0: a stereo input used to be summed to mono BEFORE anything else, so the dry signal came out identical in both channels and any width
+            // the Imager, Doubler or a chorus had just given a backing part was thrown away (measured: side energy -3.9 dB before the Hall, -18.4 dB after).
+            // Now the dry signal keeps its channels and only the SEND to the reverb is the mono sum, so the reverb sounds exactly as before.
+            // A mono (or identical-channel) input comes out the same as it always did.
+            const out = await runOffline(ch.length > 1 ? ch : [mono(ch)], sr, tail, 2, (ctx, src) => {
                 const sum = ctx.createGain();
                 if (!wetOnly) { const d = ctx.createGain(); d.gain.value = 1; src.connect(d); d.connect(sum); }
+                const send = ctx.createGain(); send.channelCount = 1; send.channelCountMode = "explicit"; send.channelInterpretation = "speakers"; src.connect(send);
                 const conv = ctx.createConvolver(); conv.normalize = false;
                 const ib = ctx.createBuffer(2, ir[0].length, sr); ib.copyToChannel(ir[0], 0); ib.copyToChannel(ir[1], 1);
                 conv.buffer = ib;
                 const w = ctx.createGain(); w.gain.value = wetOnly ? p.mix / 100 : p.mix / 100 * 0.35;
-                src.connect(conv); conv.connect(w); w.connect(sum);
+                send.connect(conv); conv.connect(w); w.connect(sum);
                 return sum;
             });
             return { channels: out };

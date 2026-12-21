@@ -96,7 +96,8 @@ const NOTE = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
     const sung = AD.tuneDecision({ delivery: "sung", voiceConfidence: 0.7, exact: true }), unsure = AD.tuneDecision({ delivery: "unknown", voiceConfidence: 0.5, exact: true }),
       mixed = AD.tuneDecision({ delivery: "mixed", exact: true }), rap = AD.tuneDecision({ delivery: "rapped", exact: true }), old = AD.tuneDecision({ delivery: "sung", voiceConfidence: 0.7 });
     ok(sung.exact && sung.strengthCap === 100, "a sung take is tuned in full and exactly (no 'not fully sure' hold-back)", "cap " + sung.strengthCap);
-    ok(mixed.exact && mixed.strengthCap === 100, "a sung + rapped take: sung lines exact, rapped lines handled line by line", "cap " + mixed.strengthCap);
+    // v2.43.2: changed on purpose. "Mixed" includes fast melodic singing, where snapping every note to its key note in 25-30 ms stair-steps and sounds robotic.
+    ok(!mixed.exact && mixed.strengthCap === 60, "a sung + fast/rapped take: tuned line by line at a light 60%, NOT note-by-note exact landing", "cap " + mixed.strengthCap + ", exact " + mixed.exact);
     ok(!unsure.exact && unsure.strengthCap < 100, "when it cannot tell sung from rapped it stays gentle (not exact)", "cap " + unsure.strengthCap);
     ok(!rap.on, "a rap is left untuned");
     ok(!old.exact && old.strengthCap < 100, "without the exact request the old behaviour is unchanged", "cap " + old.strengthCap);

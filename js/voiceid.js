@@ -184,7 +184,11 @@
         if (d.syllablesPerSec != null) { sc += 0.30 * (1 - smooth01(d.syllablesPerSec, 3.2, 6.2)); wt += 0.30; }
         if (wt > 0) {
             d.score = sc / wt;
-            d.label = d.score >= 0.68 ? "sung" : d.score <= 0.36 ? "rapped" : "mixed";
+            // v2.43.2: "rapped" needs clear evidence. Pure rap / speech scores 0.00-0.04 on test voices, while a real song of fast melodic singing
+        // (about 5 syllables a second, few notes long enough to count as held) scored 0.12-0.33 and was called rap, which switched tuning off for
+        // a song nobody rapped. The band in between is "mixed": tuned line by line, with rap-like lines left as performed, so a real rap with a
+        // little melody is still protected.
+        d.label = d.score >= 0.68 ? "sung" : d.score <= 0.08 ? "rapped" : "mixed";
         }
         // (d) a take that is rapped in one place and sung in another averages out to "sung" or "rapped" when it is judged as a whole
         // (a rap verse with a sung hook scored 0.70 and was called plain singing). So judge it in 4-second windows as well: when a real

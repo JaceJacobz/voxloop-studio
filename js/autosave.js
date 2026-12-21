@@ -55,7 +55,12 @@
             if (snap.beat) struct.beat = Object.assign({}, snap.beat, { buffer: await putAsset(snap.beat.buffer) });
             for (const l of snap.lanes) {
                 const lane = Object.assign({}, l, { clips: [] });
-                for (const c of l.clips) lane.clips.push(Object.assign({}, c, { buffer: await putAsset(c.buffer) }));
+                const liveLane = (root.VLDAW.lanes || []).find((x) => x.id === l.id);
+                for (let ci = 0; ci < l.clips.length; ci++) {
+                    const c = l.clips[ci], live = liveLane && liveLane.clips[ci], orig = live && live.original && live.original.buffer;
+                    // v2.43.0: the take as it was recorded travels with the autosave, so "Undo" on a produced take still works after "Bring it back"
+                    lane.clips.push(Object.assign({}, c, { buffer: await putAsset(c.buffer), origBuffer: orig && orig !== live.buffer ? await putAsset(orig) : undefined, origDuration: orig && orig !== live.buffer ? live.original.duration : undefined }));
+                }
                 struct.lanes.push(lane);
             }
             if (snap.melody) struct.melody = Object.assign({}, snap.melody, { buffer: await putAsset(snap.melody.buffer) });
@@ -63,7 +68,7 @@
             await D().put(KEY, struct);
             lastSig = signature();
             // remove audio that nothing uses any more
-            const used = new Set(); if (struct.beat) used.add(struct.beat.buffer); struct.lanes.forEach((l) => l.clips.forEach((c) => used.add(c.buffer))); if (struct.melody) used.add(struct.melody.buffer);
+            const used = new Set(); if (struct.beat) used.add(struct.beat.buffer); struct.lanes.forEach((l) => l.clips.forEach((c) => { used.add(c.buffer); if (c.origBuffer) used.add(c.origBuffer); })); if (struct.melody) used.add(struct.melody.buffer);
             for (const k of await D().keys()) if (typeof k === "string" && k.startsWith(ASSET) && !used.has(k.slice(ASSET.length))) { await D().del(k); known.delete(k.slice(ASSET.length)); }
             pulse();
             if (!persistAsked && navigator.storage && navigator.storage.persist) { persistAsked = true; navigator.storage.persist().catch(() => {}); }   // asks the browser not to clear it when space is low
@@ -101,6 +106,13 @@
         const d = D(), ui = root.VLUI; if (!d || !ui) return;
         let struct = null; try { struct = await d.get(KEY); } catch (e) { return; }
         if (!struct || !isEmpty()) return;
+        // v2.45.0: a project saved in the last half hour comes back by itself. A phone that closes the page (low memory, a file picker, a call) used
+        // to leave a question ("Bring your work back?") that was easy to miss, and the work looked lost. Older drafts still ask.
+        if (Date.now() - struct.savedAt < 30 * 60 * 1000) {
+            await restore(struct);
+            ui.toast("Your work was restored after the page reloaded.", { label: "Start fresh", run: async () => { await clear(); location.reload(); } });
+            return;
+        }
         deciding = true;
         const s = struct.summary || {}, ago = Math.max(1, Math.round((Date.now() - struct.savedAt) / 60000));
         const when = ago < 60 ? ago + " min ago" : ago < 1440 ? Math.round(ago / 60) + " h ago" : Math.round(ago / 1440) + " days ago";
@@ -122,7 +134,7 @@
             let k = 0; const total = struct.lanes.reduce((n, l) => n + l.clips.length, 0) || 1;
             for (const l of struct.lanes) {
                 const lane = Object.assign({}, l, { clips: [] });
-                for (const c of l.clips) { lane.clips.push(Object.assign({}, c, { buffer: await un(c.buffer) })); if (prog) prog.set(0.15 + 0.75 * (++k / total)); }
+                for (const c of l.clips) { lane.clips.push(Object.assign({}, c, { buffer: await un(c.buffer), origBuffer: c.origBuffer ? await un(c.origBuffer) : undefined })); if (prog) prog.set(0.15 + 0.75 * (++k / total)); }
                 snap.lanes.push(lane);
             }
             if (struct.melody) snap.melody = Object.assign({}, struct.melody, { buffer: await un(struct.melody.buffer) });

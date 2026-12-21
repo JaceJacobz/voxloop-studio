@@ -388,30 +388,78 @@ function createPrepEngine(tune) {
 
     function planTiming(onsets, grid, offsetSec, n, sr, o) {
 
-        o = Object.assign({ strength: 0.8, maxMoveSec: 0.05, maxStretch: 0.2 }, o || {});
+        // v2.43.0: syllables far from a 16th-note line used to be left alone as "groove" (about a quarter of a rap verse). Three things were being
+        // mistaken for groove and are now handled; what is still left alone is shown in the report:
+        //   1. a PHRASE that is late (or early) as a whole: its syllables all sit the same distance from the grid. The phrase is slid onto the grid and
+        //      each syllable is then snapped within the usual tolerance (the slide is limited to 90 ms);
+        //   2. a stretch sung in 32nd notes (double-time) or on TRIPLETS against a 16th-note grid: it is lined up with that finer grid when it fits clearly
+        //      (see gridFor); on the real verse this was the bulk of the "groove": syllables sitting exactly halfway between two 16th lines;
+        //   3. a syllable BETWEEN grid lines: if it sits almost exactly halfway it is moved onto the 32nd-note line (15 ms at most); otherwise it is pulled part
+        //      of the way (40%, at most 45 ms) toward the nearest line, so it tightens without being forced.
+        o = Object.assign({ strength: 0.8, maxMoveSec: 0.07, maxStretch: 0.2, phraseFix: true, phraseGapSec: 0.6, maxPhraseShiftSec: 0.14, farPull: 0.4, farMoveSec: 0.045, tripletBetter: 0.7 }, o || {});
 
-        const step = grid.beatSec / 4;                          // a 16th note
-        // 30% of a 16th note: any wider and a late syllable looks like an early one on the next line
-        const tol = Math.min(o.maxMoveSec, 0.3 * step);
+        const step16 = grid.beatSec / 4, stepT = grid.beatSec / 6;     // a 16th note; a 16th-note triplet
+        const lineNear = (tb, step) => grid.phaseSec + Math.round((tb - grid.phaseSec) / step) * step;
 
-        const devs = [], knots = [{ t: 0, s: 0, fixed: true }];
-        let snapped = 0;
+        const phrases = []; let cur = [];
+        onsets.forEach((t, i) => { if (cur.length && t - onsets[i - 1] > o.phraseGapSec) { phrases.push(cur); cur = []; } cur.push(i); });
+        if (cur.length) phrases.push(cur);
 
-        for (const t of onsets) {
-            const tb = t + offsetSec;
-            const target = grid.phaseSec + Math.round((tb - grid.phaseSec) / step) * step;
-            const dev = target - tb;
-            devs.push(dev);
-            if (Math.abs(dev) <= tol && t > 0.05) { knots.push({ t, s: o.strength * dev, fixed: false, dev }); snapped++; }
+        // Which grid does the singing around each syllable sit on? Rap often runs in 32nd notes (two syllables inside one 16th) or triplets for a few
+        // bars, then back to 16ths. Looked at locally (the syllables within a second), a finer grid is chosen ONLY when it fits clearly: most of the
+        // neighbours sit within 30% of a step of its lines (a random scatter fits 60% of the time on ANY grid, so the bar is 85%) AND it fits at least
+        // 25 points better than the 16th grid. A mixed run of 16ths and 32nds is caught by the 32nd grid, which contains every 16th line.
+        const grids = [{ id: "16", step: step16 }, { id: "32", step: step16 / 2 }, { id: "trip", step: stepT }];
+        const share = (idxs, st) => { let k = 0; for (const j of idxs) { const tb = onsets[j] + offsetSec; if (Math.abs(lineNear(tb, st) - tb) <= 0.3 * st) k++; } return k / idxs.length; };
+        const gridFor = (i) => {
+            if (!o.phraseFix) return grids[0];
+            const nb = []; for (let j = 0; j < onsets.length; j++) if (Math.abs(onsets[j] - onsets[i]) <= 1.0) nb.push(j);
+            if (nb.length < 6) return grids[0];
+            const base = share(nb, step16); let best = grids[0], bestShare = base;
+            // A phrase that is simply LATE (none of its syllables on a 16th line) also fits the 32nd grid, by coincidence; that is the slide's job. A real
+            // double-time run uses both the 16th lines and the lines between them, so at least a fifth of the neighbours must sit on the 16th grid.
+            if (base < 0.2) return grids[0];
+            for (const gd of grids.slice(1)) { const sh = share(nb, gd.step); if (sh >= 0.85 && sh >= base + 0.25 && sh > bestShare) { best = gd; bestShare = sh; } }
+            return best;
+        };
+
+        const devs = new Array(onsets.length), mode = new Array(onsets.length), tolOf = new Array(onsets.length);
+        const knots = [{ t: 0, s: 0, fixed: true }];
+        let snapped = 0, slid = 0, triplet = 0, fine32 = 0, halfway = 0, pulled = 0, leftAlone = 0;
+
+        for (const ph of phrases) {
+            const tol16 = Math.min(o.maxMoveSec, 0.3 * step16);
+            const d16 = ph.map((i) => lineNear(onsets[i] + offsetSec, step16) - (onsets[i] + offsetSec));
+            let m = 0, consistent = false;
+            if (o.phraseFix && ph.length >= 4) {
+                m = median(d16);
+                const mad = median(d16.map((v) => Math.abs(v - m)));
+                consistent = Math.abs(m) > 0.6 * tol16 && Math.abs(m) <= o.maxPhraseShiftSec && mad <= 0.5 * tol16;
+            }
+            ph.forEach((i, k) => {
+                const t = onsets[i], gd = gridFor(i), tol = Math.min(o.maxMoveSec, 0.3 * gd.step), dev = lineNear(t + offsetSec, gd.step) - (t + offsetSec);
+                devs[i] = dev; tolOf[i] = tol;
+                if (t <= 0.05) { leftAlone++; mode[i] = "none"; return; }
+                if (Math.abs(dev) <= tol) { knots.push({ t, s: o.strength * dev, fixed: false, dev }); snapped++; mode[i] = gd.id; if (gd.id === "trip") triplet++; else if (gd.id === "32") fine32++; }
+                else if (consistent && Math.abs(d16[k] - m) <= tol16 && Math.abs(d16[k]) <= o.maxPhraseShiftSec) { knots.push({ t, s: o.strength * d16[k], fixed: false, dev: d16[k] }); snapped++; slid++; mode[i] = "slide"; }
+                else if (o.phraseFix && Math.abs(dev) >= 0.4 * step16 && Math.abs(lineNear(t + offsetSec, step16 / 2) - (t + offsetSec)) <= 0.3 * step16 / 2) {
+                    // almost exactly halfway between two 16th lines: more likely a 32nd-note syllable than a loose one, and pulling it toward a 16th line would move it AWAY from where it sits
+                    const d32 = lineNear(t + offsetSec, step16 / 2) - (t + offsetSec); knots.push({ t, s: o.strength * d32, fixed: false, dev: d32 }); snapped++; halfway++; mode[i] = "half";
+                }
+                else if (o.phraseFix) { const mv = Math.max(-o.farMoveSec, Math.min(o.farMoveSec, o.farPull * dev)); knots.push({ t, s: mv, fixed: false, dev }); pulled++; mode[i] = "pull"; }
+                else { leftAlone++; mode[i] = "none"; }
+            });
         }
 
-        // between phrases, bring the shift back to zero inside the gap
+        // between phrases, bring the shift back to zero inside the gap. The ramp is as long as the stretch limit needs for the shift (a 60 ms slide
+        // needs 0.3 s at 20%), but never more than 45% of the gap.
         const withGaps = [knots[0]];
+        const ramp = (shift, gap) => Math.min(0.45 * gap, Math.max(0.2, Math.abs(shift) / o.maxStretch + 0.05));
         for (let j = 1; j < knots.length; j++) {
             const a = withGaps[withGaps.length - 1], b = knots[j];
             if (b.t - a.t > 0.6) {
-                if (Math.abs(a.s) > 1e-4 && !a.fixed) withGaps.push({ t: a.t + 0.2, s: 0, fixed: true });
-                if (Math.abs(b.s) > 1e-4) withGaps.push({ t: b.t - 0.2, s: 0, fixed: true });
+                if (Math.abs(a.s) > 1e-4 && !a.fixed) withGaps.push({ t: a.t + ramp(a.s, b.t - a.t), s: 0, fixed: true });
+                if (Math.abs(b.s) > 1e-4) withGaps.push({ t: b.t - ramp(b.s, b.t - a.t), s: 0, fixed: true });
             }
             withGaps.push(b);
         }
@@ -441,15 +489,17 @@ function createPrepEngine(tune) {
         const moved = withGaps.filter(k => !k.fixed && k.dev !== undefined);
         const before = moved.map(k => Math.abs(k.dev) * 1000);
         const after = moved.map(k => Math.abs(k.dev - k.s) * 1000);
+        const tolMs = (tolOf.filter((v) => v).length ? median(tolOf.filter((v) => v)) : Math.min(o.maxMoveSec, 0.3 * step16)) * 1000;
 
         return {
             anchors: { tIn, tOut },
-            onsets: onsets.length, snapped,
-            leftAlone: onsets.length - snapped,
+            onsets: onsets.length, snapped: snapped + pulled,
+            snappedToLine: snapped, slid, triplet, fine32, halfway, pulled,
+            leftAlone,
             medianMoveMs: moved.length ? median(moved.map(k => Math.abs(k.s) * 1000)) : 0,
             medianBeforeMs: before.length ? median(before) : 0,
             medianAfterMs: after.length ? median(after) : 0,
-            toleranceMs: tol * 1000
+            toleranceMs: tolMs
         };
     }
 
@@ -524,11 +574,17 @@ function createPrepEngine(tune) {
                     progress(0.7, "Re-timing");
                     const track = tune.trackClean(mono, sr);
                     channels = tune.applyWarp(channels, mono, sr, track, plan.anchors);
+                    const extra = [];
+                    if (plan.slid) extra.push(`${plan.slid} sat late or early as a whole phrase and were slid onto the grid`);
+                    if (plan.halfway) extra.push(`${plan.halfway} sat almost exactly halfway between two 16th lines (a 32nd-note position) and were moved onto it`);
+                    if (plan.fine32) extra.push(`${plan.fine32} sit in fast 32nd-note runs and were lined up with that finer grid`);
+                    if (plan.triplet) extra.push(`${plan.triplet} were lined up with a triplet feel`);
+                    if (plan.pulled) extra.push(`${plan.pulled} fell between grid lines and were pulled part of the way (40%, at most 45 ms)`);
                     report.push(
                         `Tightened ${plan.snapped} of ${plan.onsets} syllable starts toward the beat grid ` +
                         `(${grid.bpm.toFixed(1)} BPM, 16th notes). The typical slip of ${plan.medianBeforeMs.toFixed(0)} ms ` +
-                        `is now about ${plan.medianAfterMs.toFixed(0)} ms. ` +
-                        (plan.leftAlone ? `${plan.leftAlone} were left alone because they sit more than ${plan.toleranceMs.toFixed(0)} ms from any grid line, which usually means groove rather than a mistake.` : ""));
+                        `is now about ${plan.medianAfterMs.toFixed(0)} ms.` + (extra.length ? " Of these, " + extra.join("; ") + "." : "") +
+                        (plan.leftAlone ? ` ${plan.leftAlone} were left alone (the very first syllable, or timing off).` : ""));
                 }
             }
         }

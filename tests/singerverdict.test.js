@@ -1,0 +1,20 @@
+"use strict";
+// Per-singer voice verdict (v2.44.5): each lead lane is judged on its own; one rapper does not turn a sung song into "rapped".
+const SD = require("../js/songdoctor.js");
+let bad = 0; const check = (n, ok, x) => { if (!ok) bad++; console.log((ok ? "PASS " : "FAIL ") + n + (x ? "  " + x : "")); };
+const L = (label, delivery, secs, o) => Object.assign({ label, delivery, ranges: [{ from: 0, to: secs }] }, o || {});
+let v = SD.singerVerdict([L("Jace", "mixed", 30), L("Ravage", "sung", 40)]);
+check("a singer and a mixed take: the song is mixed, nobody is skipped", v && v.delivery === "mixed" && v.skip.length === 0, v && v.delivery);
+v = SD.singerVerdict([L("A", "sung", 30), L("B", "sung", 40)]);
+check("all sung = sung", v && v.delivery === "sung" && v.skip.length === 0);
+v = SD.singerVerdict([L("Singer", "sung", 60), L("Rapper", "rapped", 30)]);
+check("a rapper next to a singer: the rapper is left as performed, the song is read from the singer", v && v.delivery === "sung" && v.skip.length === 1 && v.skip[0] === "Rapper" && /left exactly as performed/.test(v.note), v && v.note);
+v = SD.singerVerdict([L("Singer", "mixed", 60), L("Rapper", "rapped", 30)]);
+check("a mixed singer next to a rapper: mixed, rapper skipped", v && v.delivery === "mixed" && v.skip[0] === "Rapper");
+v = SD.singerVerdict([L("A", "rapped", 30), L("B", "rapped", 40)]);
+check("everyone rapped = rapped, nobody to skip (the whole thing is left alone anyway)", v && v.delivery === "rapped" && v.skip.length === 0);
+check("one lane: the whole-song label is used", SD.singerVerdict([L("A", "sung", 30)]) === null);
+check("lanes Voice ID could not judge do not count", SD.singerVerdict([L("A", "sung", 30), L("B", "unknown", 30)]) === null && SD.singerVerdict([L("A", "sung", 30), L("B", null, 30), L("C", "mixed", 20)]).delivery === "mixed");
+check("a Vocals choice made by the person is never overruled", SD.singerVerdict([L("A", "sung", 30, { overridden: true }), L("B", "rapped", 30)]) === null);
+check("nothing given", SD.singerVerdict(null) === null && SD.singerVerdict([]) === null);
+console.log(bad ? "\n" + bad + " FAILED" : "\nall passed"); process.exit(bad ? 1 : 0);

@@ -299,6 +299,17 @@
             }
         } catch (e) { console.warn("Autopilot: profile failed", e); }
         try { if (genreId === "universal" && !chosenStyle() && window.VLGenre) { const g = window.VLGenre.detect(chans(S.beatBuffer).map((c) => c.subarray(0, Math.min(c.length, S.beatBuffer.sampleRate * 120))), S.beatBuffer.sampleRate, { bpm: S.beatBpm || 100 }); if (g && g.decided) genreId = g.styleId; } } catch (e) { /* keep universal */ }
+        // v2.44.5: judged singer by singer when Studio sent several lead lanes (see VLSongDoctor.singerVerdict)
+        let singerNote = null;
+        try {
+            const SDv = window.VLSongDoctor, sl = S.singerLanes, vv = SDv && SDv.singerVerdict && sl ? SDv.singerVerdict(sl) : null;
+            if (vv && !S.voiceOverride) {
+                delivery = vv.delivery; singerNote = vv.note;
+                sl.forEach((x) => { x.autoSkip = vv.skip.indexOf(x.label) >= 0; });
+                window.dispatchEvent(new CustomEvent("vl-singers-changed"));
+            }
+        } catch (vErr) { console.warn("per-singer verdict failed", vErr); }
+        A.singerNote = singerNote;
         keyKnown = !!keyOf(S.beatKey);
         return { genreId, delivery, voice, keyKnown, vocalQuality: quality, voiceConfidence: voice ? voice.confidence : null };
     }
@@ -384,6 +395,7 @@
               if (runs.length > 1 && runs.length <= 6) lines.push("Listening in windows of about 12 s, the beat's notes read as " + runs.map((r) => r.set + " major's notes (" + Math.round(r.start) + "-" + Math.round(r.end) + " s)").join(", then ") + ", so parts of it may sit in another key than the one shown.");
           } }
         if (prof.voice) lines.push("Heard: " + prof.voice.label + ".");
+        if (A.singerNote) lines.push(A.singerNote);
         lines.push("Style heard in the beat: " + prof.genreId + ".");
         note("analyze", lines);
     }
@@ -440,6 +452,7 @@
         A.stageSec.tune = (Date.now() - t0) / 1000;
         const keyOnlyRun = !!S.autopilotKeyOnly, exactRun = !!S.autopilotExact; S.autopilotKeyOnly = false; S.autopilotExact = false;        // only Autopilot's own run is key-only: a run you start by hand later follows your checkboxes
         note("tune", st.textContent);
+        if (S.tuneGuardNote) note("tune", S.tuneGuardNote);
         if (exactRun) note("tune", "Exact landing: each sung note was put on its key note (the middle of the note, not just near it), with a quick move onto it; the wobble inside held notes is calmed, not removed. Rapped or spoken lines were left as performed.");
         if (S.tuneWhy && S.tuneWhy.length) note("tune", "Why: " + S.tuneWhy.join("; ") + ".");
         const oc = S.octaveResult;

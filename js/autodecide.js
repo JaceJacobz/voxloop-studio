@@ -176,11 +176,12 @@
     /** Clean-up & timing. The engines gate themselves (a clean room is left alone), so denoise and speed match are safe to allow. */
     function cleanDecision(c) {
         c = c || {}; const why = [];
-        const genre = c.genreId || "universal", rapped = c.delivery === "rapped", sung = c.delivery === "sung";
+        const genre = c.genreId || "universal", rapped = c.delivery === "rapped", sung = c.delivery === "sung", mixed = c.delivery === "mixed";
         const out = { denoise: true, tempo: true, timing: false, why };
         why.push("Noise clean-up allowed: it only works if the recording is noisy, and leaves a clean room alone.");
         why.push("Speed match allowed: it only acts when the singer's speed is clearly different from the beat's.");
-        if (rapped || (!LOOSE[genre] && !sung)) { out.timing = true; why.push("Timing tighten on: " + (rapped ? "a rap sits on the grid" : "this style is played tight") + ". Far-off syllables are left as groove."); }
+        // v2.44.7: a mixed (sung + fast) delivery is tightened in any style; only clearly sung lines keep their own timing
+        if (rapped || mixed || (!LOOSE[genre] && !sung)) { out.timing = true; why.push("Timing tighten on: " + (rapped ? "a rap sits on the grid" : mixed ? "a mix of singing and fast delivery sits on the grid" : "this style is played tight") + ". Far-off syllables are left as groove."); }
         else why.push("Timing tighten off: " + (sung ? "a sung line breathes around the beat" : "this style keeps a loose feel") + ".");
         return out;
     }
@@ -190,7 +191,10 @@
         const out = { on: true, strengthCap: 100, spoken: false, why };
         if (c.delivery === "rapped") { out.on = false; out.strengthCap = 0; why.push("Left the rap untuned: tuning a rap makes it sound robotic."); }
         else if (c.delivery === "mixed") {
-            if (c.lineByLine !== false) why.push("This vocal mixes singing and rapping, so it is tuned line by line: sung lines are tuned, rapped lines are left alone.");
+            // v2.43.2: "mixed" includes fast melodic singing (about 5 syllables a second, few held notes). Snapping every note to the middle of its key
+            // note in 25-30 ms ("exact landing") makes that stair-step and sound robotic, so a mixed vocal gets the natural tune instead: line by line,
+            // at a 75% strength cap, no exact landing.
+            if (c.lineByLine !== false) { out.strengthCap = 60; why.push("This vocal mixes singing and fast delivery, so it is tuned line by line at a light 60% strength (not snapped note by note): sung lines are tuned, rapped lines are left alone."); }
             else { out.strengthCap = 65; why.push("Tuned the sung parts at a gentler strength, because this mixes singing and rapping."); }
         }
         else if (c.delivery === "sung") why.push("Tuned the sung notes to the beat's key.");
@@ -198,7 +202,7 @@
         // v2.31.2 (c.exact: Autopilot lands every sung note exactly): a take judged SUNG is tuned in full. The line-by-line listening still leaves
         // any rapped line as performed, so holding the whole take back "in case it is rapped" only left sung notes off the key.
         if (c.exact && c.delivery === "sung") out.exact = true;
-        else if (c.exact && c.delivery === "mixed" && c.lineByLine !== false) out.exact = true;
+        // (v2.43.2: no exact landing for "mixed": see above)
         if (!out.exact && c.voiceConfidence != null && c.voiceConfidence < 1 && c.delivery === "sung") { const cap = Math.round(55 + 45 * clamp(c.voiceConfidence, 0, 1)); if (cap < out.strengthCap) { out.strengthCap = cap; why.push("Not fully sure this is singing, so the tuning was held to " + cap + "%, in proportion to how sure the voice check is."); } }
         return out;
     }
