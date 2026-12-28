@@ -309,6 +309,15 @@
                 window.dispatchEvent(new CustomEvent("vl-singers-changed"));
             }
         } catch (vErr) { console.warn("per-singer verdict failed", vErr); }
+        // v2.45.3: a lane that is already produced is not tuned a second time
+        try {
+            const slp = S.singerLanes ? S.singerLanes.filter((x) => x.produced) : [];
+            if (slp.length) {
+                slp.forEach((x) => { x.autoSkip = true; });
+                window.dispatchEvent(new CustomEvent("vl-singers-changed"));
+                singerNote = (singerNote ? singerNote + " " : "") + slp.map((x) => x.label).join(" and ") + (slp.length > 1 ? " are" : " is") + " already produced, so left out of tuning.";
+            }
+        } catch (pErr) { console.warn("produced lanes", pErr); }
         A.singerNote = singerNote;
         keyKnown = !!keyOf(S.beatKey);
         return { genreId, delivery, voice, keyKnown, vocalQuality: quality, voiceConfidence: voice ? voice.confidence : null };
@@ -412,7 +421,7 @@
             const d = AD.cleanDecision({ genreId: A.prof.genreId, delivery: A.prof.delivery });
             setCheck("prep-denoise", d.denoise); setCheck("prep-tempo", d.tempo);
             // timing needs a beat tempo
-            const bpmOk = !!window.VLState.beatBpm; setCheck("prep-timing", d.timing && bpmOk);
+            const bpmOk = !!window.VLState.beatBpm; setCheck("prep-timing", false);          // v2.73.0: starts off; switch Timing on from the Finish page if wanted
             note("clean", d.why.concat(d.timing && !bpmOk ? ["Timing tighten skipped: the beat's tempo is not known."] : []));
         } else note("clean", ranC ? "You ran the clean-up yourself; Autopilot kept your result." : "Using the clean-up options you ticked.");
         if (ranC) return;

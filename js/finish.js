@@ -129,7 +129,7 @@
 
     // ------------------------------------------------------------------ painting
     const stopOfCard = (id, s) => (id === "timing" ? (s.timing ? "on" : "off") : s[id]);
-    const dirty = () => !Core.sameSettings(F.sel, F.W.settings || F.base.settings);
+    const dirty = () => F.force || !Core.sameSettings(F.sel, F.W.settings || F.base.settings);
     const customised = () => F.W !== F.base || !Core.sameSettings(F.sel, F.base.settings);
 
     function availability() {
@@ -226,7 +226,7 @@
 
     // ------------------------------------------------------------------ the player (Web Audio, so a switch lands on the same moment)
     const dur = () => { const b = bufOf(P.which); return b ? b.duration : 0; };
-    const bufOf = (which) => (which === "base" ? F.base.mix : F.W.mix);
+    const bufOf = (which) => (which === "raw" && F.raw ? F.raw : which === "base" ? F.base.mix : F.W.mix);
     const curPos = () => (P.playing ? Math.min(dur(), Math.max(P.pos, P.pos + (P.ctx.currentTime - P.t0))) : P.pos);
     function lufsOf(buf) {
         if (!buf) return null;
@@ -260,6 +260,44 @@
         P.src = src; P.ctx = ctx; P.pos = at; P.t0 = when; P.playing = true; tick();
     }
     function pause() { if (!P.playing) return; P.pos = curPos(); stopSrc(); P.playing = false; paintPlayer(); }
+    // ------------------------------------------------------------------ before Voxloop, and "what sounds wrong?"
+    async function rawMix() {              // your upload and the beat as they were, at the same loudness as the finished song
+        const s = S(), ctx = s.audioContext;
+        const load = async (id, fallback) => { const el = $(id), f = el && el.files && el.files[0]; return f ? ctx.decodeAudioData(await f.arrayBuffer()) : fallback; };
+        const v = await load("vocal-input", s.vocalBuffer), b = await load("beat-input", s.beatBuffer);
+        if (!v || !b) return null;
+        const o = new OfflineAudioContext(2, Math.max(v.length, Math.ceil(b.duration * v.sampleRate)), v.sampleRate);
+        [v, b].forEach((x) => { const n = o.createBufferSource(); n.buffer = x; n.connect(o.destination); n.start(); });
+        return o.startRendering();
+    }
+    const power = (x) => { const d = x.getChannelData(0); let p = 0; for (let i = 0; i < d.length; i += 11) p += d[i] * d[i]; return p / d.length; };
+    function addHelpers(root) {
+        const player = root.querySelector(".fin-player"); if (!player || player.querySelector(".fin-help")) return;
+        const box = document.createElement("div"); box.className = "fin-help";
+        const chips = [["muffled", "My voice is muffled"], ["loud", "Voice too loud"], ["quiet", "Voice too quiet"], ["robot", "Sounds robotic"], ["pitch", "Sounds off key"], ["echo", "Too much echo"], ["time", "Timing feels off"]];
+        box.innerHTML = '<button type="button" class="fin-edit">Edit in Studio</button><button type="button" class="fin-before" aria-pressed="false">Hear it before Voxloop</button><h3>What sounds wrong?</h3><div>' + chips.map((c) => '<button type="button" data-fix="' + c[0] + '">' + c[1] + "</button>").join("") + "</div>";
+        player.append(box);
+        box.addEventListener("click", async (e) => {
+            const t = e.target.closest("button"); if (!t || F.busy) return;
+            if (t.classList.contains("fin-edit")) { stopSrc(); P.playing = false; window.VLEditFinished(t); return; }
+            if (t.classList.contains("fin-before")) {
+                if (P.which === "raw") { switchTo(F.W === F.base ? "base" : "work"); t.textContent = "Hear it before Voxloop"; t.setAttribute("aria-pressed", "false"); return; }
+                try { F.raw = F.raw || await rawMix(); } catch (err) { console.warn(err); }
+                if (!F.raw) { t.textContent = "The original upload is not available"; return; }
+                P.gains.raw = Math.min(4, Math.sqrt(power(F.base.mix) / (power(F.raw) || 1)) * (P.gains.base || 1));
+                switchTo("raw"); t.textContent = "Back to the finished song"; t.setAttribute("aria-pressed", "true"); return;
+            }
+            const what = t.dataset.fix, n = Core.normalize(F.sel), step = (list, id, by) => list[Math.max(0, Math.min(list.length - 1, list.findIndex((x) => x.id === id) + by))].id;
+            F.clear = F.clear || what === "muffled"; F.dry = F.dry || what === "echo";
+            if (what === "muffled" || what === "echo") F.force = true;
+            if (what === "loud") select("loud", step(Core.LOUD_STOPS, n.loud, -1));
+            if (what === "quiet") select("loud", step(Core.LOUD_STOPS, n.loud, 1));
+            if (what === "robot") select("tune", step(Core.TUNE_STOPS, n.tune, -1));
+            if (what === "pitch") select("tune", Core.TUNE_STOPS[Core.TUNE_STOPS.length - 1].id);
+            if (what === "time") select("timing", n.timing ? "off" : "on");
+            if (dirty()) apply(); else { F.note = "That is already as far as it goes."; F.noteKind = "warn"; paint(); }
+        });
+    }
     function toggle() { if (F.busy) return; P.playing ? pause() : start(P.pos >= dur() - 0.1 ? 0 : P.pos); }
     function seek(t) { P.pos = Math.max(0, Math.min(t, dur())); if (P.playing) start(P.pos); else paintPlayer(); }
     function switchTo(which) {
@@ -355,7 +393,12 @@
 
     async function apply() {
         if (F.busy || !dirty()) return;
-        const t = Core.normalize(F.sel), plan = Core.planRender(F.versions, t, F.stageSec);
+        const t = Core.normalize(F.sel);
+        let plan = Core.planRender(F.versions, t, F.stageSec);
+        if (F.force) {          // a complaint that only changes the mix: redo the mix from the version on screen
+            F.force = false;
+            plan = { instant: false, stages: ["mix"], seconds: plan.seconds || 40, donors: { prep: { prepared: F.W.prepared }, tune: { tuned: F.W.tuned, tuneMeta: F.W.tuneMeta } } };
+        }
         if (plan.instant) { activate(plan.donors.mix); F.note = "Switched to the version you already made."; F.noteKind = "ok"; paint(); return; }
         F.busy = true; stopSrc(); P.playing = false; F.note = ""; F.noteKind = "";
         const prev = F.W, s = S();
@@ -379,7 +422,10 @@
             else { tuned = d.tune.tuned; meta = d.tune.tuneMeta; }
             s.tunedVocal = tuned; Object.assign(s, NO_TUNE, meta || {});
             active = "mix";
-            const m = await runMix(t);
+            const c0 = window.VLLite ? window.VLLite.clarity : 0;
+            if (F.clear && window.VLLite) window.VLLite.setClarity(2);
+            let m;
+            try { window.VLSpaceOff = !!F.dry; m = await runMix(t); } finally { window.VLSpaceOff = false; if (window.VLLite) window.VLLite.setClarity(c0); }
             const made = Date.now();
             const v = { id: F.nextId++, made, used: made, settings: t, prepared, tuned, tuneMeta: meta || {}, mix: m.mix, report: m.report, levelPlan: m.levelPlan };
             F.versions.push(v);
@@ -430,6 +476,7 @@
 
     // ------------------------------------------------------------------ open / close
     function open(opts) {
+        F.raw = null; F.force = false; F.clear = false; F.dry = false; setTimeout(() => { const r = document.querySelector(".fin-player"); if (r) addHelpers(r.parentNode); }, 0);
         const a = A(), b = a.base, s = S();
         if (!b || !b.mix || !s) return false;
         build();

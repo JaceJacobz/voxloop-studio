@@ -403,7 +403,7 @@ function measureSpaceBudget(placedChannels, beatChannels, sr, bpm, vibe) {
   const echoBelowDb = Math.round(20 + (1 - dryness) * 10);     // 20 … 30
   const reverbSecMax = 0.55 + dryness * 0.85;                  // 0.55 … 1.4
   const useDoubler = dryness > 0.4;
-  const doublerBelowDb = Math.round(12 + (1 - dryness) * 8);
+  const doublerBelowDb = Math.round(19 + (1 - dryness) * 4);   // v2.54.0: ambience, not a second singer
   const useRoom = dryness > 0.35;
   const roomBelowDb = Math.round(20 + (1 - dryness) * 10);
   const roomRt60 = 0.28 + dryness * 0.22;
@@ -910,7 +910,8 @@ async function processAutomix(state, options) {
     else if (balanceMode === "forward") above = Math.min(1.2, Math.max(above, 0.6));
     else above = Math.min(above, 0.25); // balanced → essentially match
     levelOptions = Object.assign({}, levelOptions || {}, {
-      vocalAboveBeatDb: above,
+      vocalAboveBeatDb: Math.min(above, 0) - 1.5,     // v2.71.0: 1.5 dB lower again, by ear
+      //          // v2.58.0: level with the beat, as the reference vocal sits
       vocalPeakCeilingDb: -1.2,
       maxGainDb: 6
     });
@@ -942,26 +943,73 @@ async function processAutomix(state, options) {
       const maxBoost = 1.5 + 3 * Math.max(0, Math.min(1, (q - 0.3) / 0.5));                                  // a rough take would only get its noise lifted: the cleaner the take, the more it can take
       // how bright should the voice be? As bright as the music it sits in: read the beat's own top end (the same measure) and use
       // that as the floor. Only if it cannot be measured does the beat's brightness reading stand in.
+      const CLAR = (window.VLLite && window.VLLite.clarity) || 0;      // v2.46.1: the person's Clarity choice (0 Auto, 1 More, 2 Most)
       let floorDb = brightBeat > 0.65 ? -19 : brightBeat < 0.35 ? -16.5 : -17.5;
       try {
         const bd = beatChannels, n = Math.min(bd[0].length, Math.round(45 * sr)), st0 = Math.max(0, Math.floor((bd[0].length - n) / 2));
         const bm = eng.measureTop(bd.map((c) => c.subarray(st0, st0 + n)), sr);
-        if (bm && bm.medianDb != null && isFinite(bm.medianDb)) floorDb = Math.max(-24, Math.min(-12.5, bm.medianDb));
+        if (bm && bm.medianDb != null && isFinite(bm.medianDb)) floorDb = Math.max(-24, Math.min(-12.5, bm.medianDb + 2 + 2 * CLAR));      // v2.46.0: slightly brighter than the beat (was: as bright), or it sounds the same colour as the beat and does not separate
       } catch (beatTopErr) { /* keep the brightness-reading floor */ }
       // if the vocal was raised an octave the untouched take is in another register, so it is no fair reference: use the lively floor only
       const raised = !!(state.octaveResult && state.octaveResult.applied) || depthApplied;     // a deepened voice is no fair match for the raw take's top end either
       const rawCh = raised ? null : channelsOf(state.vocalBuffer);
       // A take whose very top was turned down for hiss must not get it back: the lift is a bell around 5 kHz, not a shelf that runs up
       // through 8-14 kHz, and it is small (the raw take's 4-9 kHz reading includes some of that hiss, so it is not a fair target)
-      const tg = eng.restoreTop(vocalChannels, sr, rawCh, raised ? sr : state.vocalBuffer.sampleRate, sizzleCutDb > 0 ? { maxBoostDb: Math.min(maxBoost, 1.5), floorDb, bell: true } : { maxBoostDb: maxBoost, floorDb });
+      const tg = eng.restoreTop(vocalChannels, sr, rawCh, raised ? sr : state.vocalBuffer.sampleRate, sizzleCutDb > 0 ? { maxBoostDb: Math.min(maxBoost, 1.5), floorDb, bell: true } : { maxBoostDb: maxBoost, floorDb, ceilingDb: -12 });
       if (tg.applied) {
         for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = tg.channels[c];
         lines.push(`Tone guard: the vocal had lost some shine (top end ${tg.beforeDb.toFixed(1)} dB against the body${tg.rawDb != null ? `, ${tg.rawDb.toFixed(1)} dB as recorded` : ""}), so a gentle ${tg.boostDb.toFixed(1)} dB lift was added up high (now ${tg.afterDb.toFixed(1)} dB).`);
       } else if (tg.beforeDb !== null) {
-        lines.push("Tone guard: the vocal kept its brightness through the processing, so nothing was added.");
+        lines.push("Tone guard: the vocal kept its brightness through the processing (top end " + tg.beforeDb.toFixed(1) + " dB against the body, the floor is " + floorDb.toFixed(1) + " dB: the beat's own top end plus 2 dB), so nothing was added.");
       }
     }
   } catch (toneErr) { console.warn("Tone guard failed", toneErr); }
+
+  // v2.46.0 gentle harmonic lift at 1.4-4.5 kHz (the voice's body lightly saturated, only the new harmonics mixed back in): a phone speaker that cannot
+  // play the low notes still hears the voice. About 23 dB under the body, so it is felt rather than heard.
+  const FxH = window.VLFxPlus && window.VLFxPlus.engine;
+  if (FxH && FxH.harmonicLift && opt.harmonicLift !== false) {
+    try {
+      const CL2 = (window.VLLite && window.VLLite.clarity) || 0, hl = FxH.harmonicLift(vocalChannels, sr, { mix: 0.12 + 0.08 * CL2 });
+      for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = hl.channels[c];
+      lines.push("Added a gentle harmonic lift between 1.4 and 4.5 kHz (about 23 dB under the voice's body), so the voice is still heard on speakers that lose the low notes.");
+      if (CL2 > 0 && Studio && Studio.engine && Studio.engine.design) {
+        const E2 = Studio.engine, pres = E2.design.peaking(3200, 1.5 * CL2, 0.9, sr), air = E2.design.peaking(9000, 1.2 * CL2, 0.7, sr);
+        for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = E2.runCascade(vocalChannels[c], [pres, air]);
+        lines.push("Clarity " + (CL2 === 1 ? "More" : "Most") + " (your choice): the voice got +" + (1.5 * CL2).toFixed(1) + " dB of presence at 3.2 kHz and +" + (1.2 * CL2).toFixed(1) + " dB of air at 9 kHz, and the tone guard asked for a top end " + (2 + 2 * CL2) + " dB brighter than the beat's.");
+      }
+    } catch (hlErr) { console.warn("Harmonic lift failed", hlErr); }
+  }
+
+  // v2.78.0 held notes still flat or sharp after tuning are moved onto the key; slides and runs stay as sung
+  if (window.VLHeld && state.tunedVocal) {
+    try {
+      const names = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"], bk = state.beatKey, to = state.tuneOptions;
+      const root = bk && bk.key ? names.indexOf(bk.key) : to && to.rootPc != null ? to.rootPc : -1;
+      if (root >= 0) {
+        const held = window.VLHeld.fix(vocalChannels, sr, root, String((bk && bk.scale) || (to && to.scale) || "major").toLowerCase());
+        for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = held.channels[c];
+        if (held.count) lines.push("Moved " + held.count + " held notes that were still off onto the key.");
+      }
+    } catch (heldErr) { console.warn("Held-note tuning failed", heldErr); }
+  }
+
+  // v2.51.0 the voice's own brightness target (v2.52.0: Auto decides for itself; More / Most push further)
+  if (window.VLBright && !window.VLAllProduced) {
+    try {
+      const style = String((brain && brain.vibe && brain.vibe.genre) || ""), level = (window.VLLite && window.VLLite.clarity) || 0;
+      const low = window.VLBright.clearLowMids(vocalChannels, sr);
+      if (low.cutDb) {
+        for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = low.channels[c];
+        lines.push("Trimmed a low-mid build-up in the voice by " + low.cutDb.toFixed(1) + " dB around 350 Hz, so it sounds less boxy.");
+      }
+      const r = window.VLBright.apply(vocalChannels, sr, { level, style, noisy: sizzleCutDb > 0 });
+      if (r.beforeDb !== null) {
+        for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = r.channels[c];
+        lines.push("Voice brightness (top end against mids, sung parts only): " + r.beforeDb.toFixed(1) + " dB" + (r.liftDb ? ", " + (level ? "lifted" : "Auto judged the voice dull and lifted it") + " by " + r.liftDb.toFixed(1) + " dB to " + r.afterDb.toFixed(1) + " dB." : (r.beforeDb < -40 ? ", almost nothing was recorded in the top end, so nothing was added." : ", bright enough, so nothing was added.")));
+      }
+    } catch (brErr) { console.warn("Brightness target failed", brErr); }
+  }
 
   // Auto beat enhance: only acts when kick/low end is thin vs the mids
   if (Studio && opt.beatEnhance !== false && Studio.engine && Studio.engine.enhanceBeat) {
@@ -1036,6 +1084,9 @@ async function processAutomix(state, options) {
   // clamped by its no-clipping rule). Everything built from the voice below (space, harmony,
   // mid dip, instrument balance) follows the new level, so the mix stays in proportion.
   const trimDb = Math.max(-9, Math.min(6, Number(opt.vocalTrimDb) || 0));
+  // a finished vocal riding with the beat makes "the beat" louder than the instrumental, so take that back off the voice
+  const besideDb = Math.min(6, Math.max(0, Number(window.VLBesideDb) || 0));
+  if (besideDb >= 0.05) for (let c = 0; c < vocalChannels.length; c++) { const k = Math.pow(10, -besideDb / 20); vocalChannels[c] = vocalChannels[c].map((v) => v * k); }
   if (Math.abs(trimDb) >= 0.05) {
     const k = Math.pow(10, trimDb / 20);
     for (let c = 0; c < vocalChannels.length; c++) {
@@ -1110,6 +1161,9 @@ async function processAutomix(state, options) {
     // and the reverb tail shortens with the tempo: long tails smear fast music and make it feel slow
     let tail = Fx ? Fx.reverbTime(state.beatBpm) : null;
     if (tail && brain) tail = MB.reverbTail(brain, tail);
+    // v2.71.0: one space only. The ambience replaces Pipeline's own reverb, echo and room, which stacked under the voice
+    const oneSpace = !!(window.VLBright && !window.VLAllProduced);
+    if (oneSpace) { space.reverbBelowDb = 60; space.echoBelowDb = 60; space.useRoom = false; }
     const fxOptions = {
       reverbBelowDb: space.reverbBelowDb,
       echoBelowDb: space.echoBelowDb,
@@ -1187,7 +1241,12 @@ async function processAutomix(state, options) {
       }
 
       // Doubler only when the vocal is clean enough to take width
-      if (space.useDoubler) {
+      if (window.VLBright && !window.VLAllProduced) {
+        const space_ = window.VLSpaceOff ? null : window.VLBright.ambience(placed, sr);
+        if (space_) stems.push(space_);
+        window.VLStems = { sr, voice: placed.map((c) => c.slice()), space: space_, beat: beatChannels.map((c) => c.slice()) };      // for "Edit in Studio"
+        lines.push("Added a short, dark stereo ambience behind the voice (no doubled copy): quiet while you sing, it blooms between lines.");
+      } else if (space.useDoubler && !window.VLNoDouble && !window.VLAllProduced) {
         const dbl = Fx.doubler(placed, sr, { belowDb: space.doublerBelowDb });
         stems.push(dbl.channels);
         lines.push(`Added a subtle double (two copies a few cents apart, ${dbl.belowDb} dB below the voice) for width.`);
@@ -1251,9 +1310,13 @@ async function processAutomix(state, options) {
         }
       }
 
-      const dip = Fx.duckBeatMid(beatChannels, Fx.toMono(placed), sr, { depthDb: space.midDuckDb });
-      beatForMix = dip.channels;
-      lines.push(`Dipped the beat's mids by up to ${Number(dip.depthDb).toFixed(1)} dB around 2 kHz while you sing, so the voice sits in the beat instead of on top of it. This dip leaves the low end alone.`);
+      // v2.46.0: two bands, deeper, only while the voice sings: 3 kHz (where the voice is understood and snares, keys and hats compete) and 320 Hz
+      // (the low-mid body of the chords and bass guitar that builds up under the voice). Kick and sub are left alone.
+      const vm = Fx.toMono(placed), dHi = Math.min(3.6, Math.max(1.5, space.midDuckDb * 1.8)), dLo = Math.min(2.5, Math.max(1.0, space.midDuckDb * 1.2));
+      const dip = Fx.duckBeatMid(beatChannels, vm, sr, { depthDb: dHi, maxDb: 4.5, centerHz: 3000, q: 1.2 });
+      const dip2 = Fx.duckBeatMid(dip.channels, vm, sr, { depthDb: dLo, maxDb: 3, centerHz: 320, q: 0.9 });
+      beatForMix = dip2.channels;
+      lines.push(`Dipped the beat while you sing, so the voice sits on top of it: up to ${Number(dip.depthDb).toFixed(1)} dB around 3 kHz (where the voice is understood) and up to ${Number(dip2.depthDb).toFixed(1)} dB around 320 Hz (where chords and bass build up under it). Kick and sub are left alone.`);
     }
   }
 
@@ -1278,6 +1341,35 @@ async function processAutomix(state, options) {
       console.error("Instrument balance failed:", error);
       lines.push("Instrument balance skipped (something went wrong); the beat was left as it is.");
     }
+  }
+
+  // 4c. v2.46.0 phone check: play the mix the way a small phone speaker does (mono, about 300 Hz to 8 kHz) and measure how far the voice stands above the
+  // beat in 1-4 kHz, where it is understood. If it is not clear (under +8 dB typically, under +5 dB at its weakest) the voice gets a small presence lift
+  // and the beat a small dip at 3 kHz, up to 3 and 2.5 dB, and it is measured again.
+  if (Fx && Fx.clarityCheck && Studio && Studio.engine && Studio.engine.design && opt.phoneCheck !== false) {
+    try {
+      setStatus("Checking how it sounds on a phone speaker…");
+      await nextFrame();
+      const zeros = (chs) => chs.map((c) => new Float32Array(c.length)), mixOpt = { extras: [], tailSec: 0, skipTrim: true }, E = Studio.engine;
+      const measure = () => {
+        const v = engine.mix(vocalChannels, zeros(beatForMix), sr, plan, mixOpt).channels, b = engine.mix(zeros(vocalChannels), beatForMix, sr, plan, mixOpt).channels;
+        return Fx.clarityCheck(Fx.toMono(v), Fx.toMono(b), sr);
+      };
+      const cc = measure();
+      if (cc.medianDb === null) lines.push("Phone check: too little singing to judge.");
+      else {
+        const CL3 = (window.VLLite && window.VLLite.clarity) || 0, need = Math.max(0, 8 + 2 * CL3 - cc.medianDb, 5 + 2 * CL3 - cc.weakDb);
+        if (need <= 0.5) lines.push("Phone check: on a small phone speaker the voice stands " + cc.medianDb.toFixed(1) + " dB above the beat in 1-4 kHz (" + cc.weakDb.toFixed(1) + " dB at its weakest), which is clear, so nothing was changed.");
+        else {
+          const lift = Math.min(3, need * 0.6), cut = Math.min(2.5, need * 0.5);
+          const up = E.design.peaking(3000, lift, 1.1, sr), down = E.design.peaking(3000, -cut, 1.1, sr);
+          for (let c = 0; c < vocalChannels.length; c++) vocalChannels[c] = E.runCascade(vocalChannels[c], [up]);
+          beatForMix = beatForMix.map((x) => E.runCascade(x, [down]));
+          const after = measure();
+          lines.push("Phone check: on a small phone speaker the voice stood only " + cc.medianDb.toFixed(1) + " dB above the beat in 1-4 kHz (" + cc.weakDb.toFixed(1) + " dB at its weakest), so the voice got +" + lift.toFixed(1) + " dB and the beat -" + cut.toFixed(1) + " dB at 3 kHz; now " + (after.medianDb !== null ? after.medianDb.toFixed(1) + " dB (" + after.weakDb.toFixed(1) + " at its weakest)." : "not measurable."));
+        }
+      }
+    } catch (phoneErr) { console.warn("Phone check failed", phoneErr); lines.push("Phone check skipped (something went wrong); the mix was left as it is."); }
   }
 
   // 5. Mix
@@ -1315,13 +1407,15 @@ async function processAutomix(state, options) {
     const target = userTarget != null ? userTarget : (mbs ? mbs.targetLufs : -12);
     masterTarget = target;
     if (mbs) lines.push(...(userTarget != null ? mbs.notes.slice(1) : mbs.notes));
-    const m = Studio.master(channels, sr, Object.assign({ targetLufs: target }, mbs ? { glueOpts: mbs.glueOpts, maxLimiterDb: mbs.maxLimiterDb } : {}));
+    const mixOnly = window.VLFinishMode === "mix";       // v2.50.0: no glue or loudness push, left at about -18 LUFS for mastering elsewhere
+    if (mixOnly) { masterTarget = -18; lines.push("Mix only (your choice): no mastering; the figures below are the quiet level it was left at."); }
+    const m = Studio.master(channels, sr, mixOnly ? { targetLufs: -18, glue: false, tidyLowEnd: false, maxLimiterDb: 1 } : Object.assign({ targetLufs: target }, mbs ? { glueOpts: mbs.glueOpts, maxLimiterDb: mbs.maxLimiterDb } : {}));
     channels = m.channels;
     masterInfo = m.report;
     if (masterInfo.lowEnd && masterInfo.lowEnd.length) lines.push(...masterInfo.lowEnd);
     lines.push(`Mastered to ${masterInfo.outputLufs.toFixed(1)} LUFS (was ${masterInfo.inputLufs.toFixed(1)}), true peak ${masterInfo.truePeakDb.toFixed(1)} dBTP` +
       (masterInfo.limiterMaxDb >= 0.5 ? `, limiter working up to ${masterInfo.limiterMaxDb.toFixed(1)} dB.` : ", limiter barely needed."));
-    if (masterInfo.outputLufs < target - 0.6) {
+    if (!mixOnly && masterInfo.outputLufs < target - 0.6) {
       lines.push(`Stopped ${(target - masterInfo.outputLufs).toFixed(1)} LU short of the ${target} LUFS target: getting there would take more than ${(mbs ? mbs.maxLimiterDb : 4.5).toFixed(1)} dB of limiting on this track, which would squash the drums. Choose a quieter target for a more open sound.`);
     }
   } else {

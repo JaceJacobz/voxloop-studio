@@ -129,7 +129,7 @@
         if (snap.beat) data.beat = Object.assign({}, snap.beat, { buffer: await pack(snap.beat.buffer) });
         for (const l of snap.lanes) {
             const lane = Object.assign({}, l, { clips: [] });
-            for (const c of l.clips) lane.clips.push(Object.assign({}, c, { buffer: await pack(c.buffer) }));
+            for (const c of l.clips) lane.clips.push(Object.assign({}, c, { buffer: await pack(c.buffer), dry: c.dry ? await pack(c.dry) : undefined }));
             data.lanes.push(lane);
         }
         if (snap.melody) data.melody = Object.assign({}, snap.melody, { buffer: await pack(snap.melody.buffer) });
@@ -172,9 +172,24 @@
     }
     const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
+    // keep the Studio song as a project before leaving it, so nothing has to be saved by hand
+    async function keep() {
+        if (!api().isEmpty || api().isEmpty()) return true;
+        if (active.studio && savedSig.studio === studioSignature()) return true;
+        try { const old = active.studio ? await getMeta(active.studio) : null, meta = await writeDraft("song", old); active.studio = meta.id; savedSig.studio = studioSignature(); await announce(); return true; }
+        catch (e) { console.warn("keep project", e); UI().toast("Could not save this song, so it was left open. Free some storage and try again."); return false; }
+    }
+    async function newSong() {
+        if (!(await keep())) return false;
+        const now = api().snapshotProject();
+        api().restoreProject({ beat: null, lanes: [], melody: null, playhead: 0, zoom: now.zoom });
+        active.studio = null; savedSig.studio = ""; return true;
+    }
+
     // ---------------------------------------------------------------- open
     async function open(id) {
         const ui = UI();
+        if (!(await keep())) return;
         try {
             const meta = await getMeta(id), data = await getData(id);
             if (!meta || !data) { ui.toast("That draft could not be found."); return; }
@@ -192,7 +207,7 @@
                     let k = 0; const total = data.lanes.reduce((n, l) => n + l.clips.length, 0) || 1;
                     for (const l of data.lanes) {
                         const lane = Object.assign({}, l, { clips: [] });
-                        for (const c of l.clips) { lane.clips.push(Object.assign({}, c, { buffer: await unpack(c.buffer) })); if (prog) prog.set(0.2 + 0.7 * (++k / total)); }
+                        for (const c of l.clips) { lane.clips.push(Object.assign({}, c, { buffer: await unpack(c.buffer), dry: c.dry ? await unpack(c.dry) : undefined })); if (prog) prog.set(0.2 + 0.7 * (++k / total)); }
                         snap.lanes.push(lane);
                     }
                     if (data.melody) snap.melody = Object.assign({}, data.melody, { buffer: await unpack(data.melody.buffer) });
@@ -202,7 +217,7 @@
                 } finally { if (prog) prog.done(); }
             };
             const dirty = api().isEmpty && !api().isEmpty() && studioSignature() !== savedSig.studio;
-            if (!dirty) { go(); return; }
+            if (!dirty) { await go(); return; }
             ui.sheet({
                 title: "Open this song?",
                 body: "Studio has work in it that is not saved as a draft. Opening “" + meta.name + "” will replace it.",
@@ -263,7 +278,7 @@
                 '<button type="button" class="draft-icon draft-del" data-a="del" title="Delete" aria-label="Delete"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button></div></div>';
             card.querySelector(".draft-name").textContent = m.name;
             card.querySelector(".draft-meta").textContent = meta;
-            card.querySelector('[data-a="open"]').addEventListener("click", () => open(m.id));
+            card.querySelector('[data-a="open"]').addEventListener("click", () => (root.VLProject ? root.VLProject.show(m.id) : open(m.id)));
             card.querySelector('[data-a="copy"]').addEventListener("click", () => duplicate(m.id));
             card.querySelector('[data-a="del"]').addEventListener("click", () => remove(m.id, m.name));
             const startRename = () => {
@@ -289,5 +304,5 @@
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 
-    root.VLDrafts = { saveCurrent, open, list: listMeta, render, _pack: pack, _unpack: unpack, _data: dataOps };
+    root.VLDrafts = { rename, drop: async (id) => { await removeId(id); Object.keys(active).forEach((k) => { if (active[k] === id) active[k] = null; }); await announce(); await render(); }, keep, newSong, saveCurrent, open, list: listMeta, render, _pack: pack, _unpack: unpack, _data: dataOps };
 })(window);

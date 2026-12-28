@@ -414,12 +414,15 @@
         while (h.length > 1 && total > budget) total -= bytes(h.shift());
     }
     function bake(clip, s0, segLen, out, sr, text, meta) {
+        if (window.VLDry) window.VLDry.remember(clip, text);
         const ctx = api().ensureCtx(), buf = clip.buffer;
         const n0 = buf.length, nch = Math.max(buf.numberOfChannels, out.length), outLen = out[0].length, newLen = Math.max(n0, s0 + outLen);
         // v2.25.5: write straight into the new buffer (this used to build a second full copy first and then copy it over).
         const nb = ctx.createBuffer(nch, newLen, sr);
         for (let c = 0; c < nch; c++) nb.getChannelData(c).set(buf.getChannelData(Math.min(c, buf.numberOfChannels - 1)));
-        const fade = Math.max(2, Math.round(0.006 * sr));
+        // v2.46.1: 6 ms is right to avoid a click, but it switched the doubles / shimmer / echo layers on and off within 6 ms at the edges of a section, which a
+        // listener hears as "it is doubled". Those layers fade in and out over up to 0.45 s (never more than a third of the section).
+        const fade = meta && meta.fadeSec ? Math.max(2, Math.min(Math.round(meta.fadeSec * sr), Math.floor(segLen / 3))) : Math.max(2, Math.round(0.006 * sr));
         for (let c = 0; c < nch; c++) Fx.util.mixInto(nb.getChannelData(c), out[Math.min(c, out.length - 1)], s0, segLen, outLen, n0, fade);
         clip.fxHistory = clip.fxHistory || [];
         if (!clip.original) clip.original = { buffer: buf, duration: clip.duration };
@@ -442,6 +445,7 @@
         try {
             clearTimeout(st.timer);
             while (st.running) await new Promise((r) => setTimeout(r, 30));
+            if (window.VLDry) window.VLDry.strip(f.clip);
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
             const r = await Fx.runChain(seg.channels, seg.sr, st.chain, env());
             // a chain that carries the Pitch editor is the person's own note work: mark it, so Autopilot does not tune over it later
@@ -464,7 +468,7 @@
     function revertClip() {
         const f = findClip(); if (!f || !f.clip.original) { status("This clip has no effects to remove"); return; }
         stopPreview();
-        f.clip.buffer = f.clip.original.buffer; f.clip.duration = f.clip.original.duration; f.clip.fxLog = []; f.clip.fxHistory = []; delete f.clip.original;
+        f.clip.buffer = f.clip.original.buffer; f.clip.duration = f.clip.original.duration; f.clip.fxLog = []; f.clip.fxHistory = []; f.clip.apProduced = false; delete f.clip.original;
         if (st.sel) st.sel.end = Math.min(st.sel.end, f.clip.duration);
         st.rev++; st.cache = []; st.out = null; st.pitch = null;
         refreshDaw(); afterRender(); renderAll(); status("Clip is back to how it was recorded");
@@ -479,7 +483,7 @@
             const bi = await ensureBeatInfo();
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
             const POL = window.VLAutoPolicy;
-            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, tuneMode: f.lane.tuneMode, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
+            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, tuneMode: f.lane.tuneMode, sourceMode: f.lane.sourceMode, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
             if (POL) POL.respectHandWork(r.chain, r.findings, f.clip);            // never a hand tool; no tuning over notes fixed by hand
             st.heard = r.findings; st.chain = POL ? POL.keepHand(st.chain, r.chain) : r.chain; st.cache = [];     // a hand tool already on the chain stays as it is
             st.tab = "chain"; renderAll(); schedule();
@@ -509,7 +513,7 @@
         try {
             const bi = await ensureBeatInfo();
             const seg = segAudio(f.clip, st.sel.start, st.sel.end);
-            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, tuneMode: f.lane.tuneMode, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
+            const r = await window.VLBrain.analyzeClip(seg.channels, seg.sr, { type: f.lane.type, tuneMode: f.lane.tuneMode, sourceMode: f.lane.sourceMode, role: f.lane.type === "harmony" ? "harmony" : null, style: st.planStyle, beat: bi || {}, voiceOverride: st.voice, beatKeyConfidence: bi && bi.source && (bi.source.key === "Beat Lab" || bi.source.key === "set by you") ? 1 : 0, handPitched: !!(POL && POL.handPitched(f.clip)) });
             const hit = r.chain.find((c) => c.type === pl.type);
             const keepMoves = pl.params.moves;
             if (hit) { pl.params = Object.assign({}, hit.params); if (keepMoves && !hit.params.moves) pl.params.moves = keepMoves; if (hit.by) pl.by = hit.by; pl.reason = hit.reason || "Set by Auto from this audio."; pl.bypass = false; status("Auto set " + Fx.P[pl.type].name + " from this audio."); }
@@ -862,8 +866,9 @@
             // With "Tune in Studio" off the tuning is not applied here at all (the Pipeline's Tune step does it, with your choices).
             const SD = window.VLSongDoctor, prefs = apPrefs();
             const guardedRun = async (clip, seg, chain0, env, who) => {
-                let chain = chain0, note = "";
-                if (prefs.tune === false && SD && SD.hasTune(chain)) { chain = SD.relaxChain(chain, "drop"); note = " (tuning left to the Pipeline)"; }
+                // v2.72.0: Pipeline does the one tune and the one space. Doing both here as well made voices sound thick and gargly
+                let chain = chain0.filter((it) => it.type !== "reverb"), note = "";
+                if (prefs.tune !== true && SD && SD.hasTune(chain)) { chain = SD.relaxChain(chain, "drop"); note = " (tuning left to the Pipeline)"; }
                 let r = await Fx.runChain(seg.channels, seg.sr, chain, env);
                 if (SD && prefs.guard !== false && SD.hasTune(chain) && !chain.some((it) => it.userMode)) {
                     try {
@@ -897,7 +902,8 @@
                     say("Adding " + z.label.toLowerCase() + " on " + who + "…");
                     const seg = segAudio(clip, z.start, z.end);
                     const r = await Fx.runChain(seg.channels, seg.sr, z.chain, { bpm: bi.bpm, key: null });
-                    bake(clip, seg.s0, seg.s1 - seg.s0, r.channels, seg.sr, "Auto: " + z.label);
+                    const soft = z.chain.some((c) => /^(doubler|resonance|crowd|orbit|delay)$/.test(c.type));
+                    bake(clip, seg.s0, seg.s1 - seg.s0, r.channels, seg.sr, "Auto: " + z.label, soft ? { fadeSec: 0.45 } : undefined);
                 }
             };
             const work = [];
@@ -1001,6 +1007,7 @@
         const timeline = (l, sr) => { let end = 0; l.clips.forEach((c) => { if (c.buffer) end = Math.max(end, c.start + c.buffer.duration); }); const out = new Float32Array(Math.ceil(end * sr) + 1); l.clips.forEach((c) => { if (!c.buffer) return; const d = c.buffer.getChannelData(0), o = Math.floor(c.start * sr); for (let i = 0; i < d.length && o + i < out.length; i++) out[o + i] += d[i]; }); return out; };
         const takes = [];
         for (const l of mains) {
+            if (l.sourceMode === "produced" || (l.sourceMode !== "raw" && l.voiceInfo && l.voiceInfo.produced)) continue;      // v2.45.3: an already-produced vocal gets no tone matching or fixes
             const sr = l.clips[0].buffer.sampleRate, x = catCh(l), meas = eng.bandSpectrum([x], sr);
             if (!meas) continue;
             const stats = SD.takeStats(x, sr), dev = SD.deviation(meas, target.toneDb, eng.BAND_CENTRES), faults = SD.diagnose(stats, dev, eng.BAND_CENTRES, target);
@@ -1106,17 +1113,18 @@
         for (const clip of lane.clips) {
             if (!clip.buffer) continue;
             if (POL && POL.handPitched && POL.handPitched(clip)) { skipped++; continue; }
-            if (clip.original && clip.original.buffer) { clip.buffer = clip.original.buffer; clip.duration = clip.original.duration; clip.fxLog = []; clip.fxHistory = []; delete clip.original; }
+            if (clip.original && clip.original.buffer) { clip.buffer = clip.original.buffer; clip.duration = clip.original.duration; clip.fxLog = []; clip.fxHistory = []; clip.apProduced = false; delete clip.original; }
             apDone.delete(clip); n++;
         }
         if (!n) return skipped ? "hand" : false;
         const r = await apRunNow();
         return r;
     }
-    async function apRunNow() {
-        if (apBusy || !apOn() || !D) { window.__apWhy = "busy=" + apBusy + " on=" + apOn() + " D=" + !!D; return false; }
+    async function apRunNow(only) {          // only: lane ids picked by hand (works with Autopilot off too)
+        if (apBusy || (!apOn() && !only) || !D) { window.__apWhy = "busy=" + apBusy + " on=" + apOn() + " D=" + !!D; return false; }
         const b = beat(); if (!b || !b.buffer) { window.__apWhy = "no beat"; return false; }
-        const fresh = lanes().filter((l) => l.clips.some((c) => c.buffer && !apDone.has(c)));
+        const chosen = (l) => !only || only.indexOf(l.id) >= 0;
+        const fresh = lanes().filter((l) => chosen(l) && l.clips.some((c) => c.buffer && !apDone.has(c)));
         if (!fresh.length) { window.__apWhy = "nothing fresh (lanes " + lanes().length + ")"; return false; }
         apBusy = true;
         let ran = false, cancelled = false, produced = [];
@@ -1133,7 +1141,7 @@
             const r1 = await makePlan(job);
             if (r1 && r1.cancelled) cancelled = true;
             else if (st.plan) {
-                st.plan.lanes.forEach((e) => { if (before.has(e.clipId)) e.include = false; });
+                st.plan.lanes.forEach((e) => { if (before.has(e.clipId) || (only && !lanes().some((l) => chosen(l) && l.clips.some((c) => c.id === e.clipId)))) e.include = false; });
                 job.lo = 0.5; job.hi = 1;
                 const r2 = await applyPlan(job);
                 if (r2 && r2.cancelled) { cancelled = true; produced = r2.produced || []; } else { ran = true; try { st.doctorReport = await apDoctorPass(); } catch (e) { console.warn("take match", e); } }

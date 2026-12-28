@@ -49,7 +49,7 @@ function createFxPlusEngine(studio) {
         const mono = toMono(placed);
 
         // only the body of the voice is doubled: no lows (mud) and no harsh top
-        const band = studio.runCascade(mono, [studio.design.highpass(250, sr), studio.design.lowpass(9000, sr)]);
+        const band = studio.runCascade(mono, [studio.design.highpass(250, sr), studio.design.lowpass(5000, sr)]);   // v2.56.0: dark like a reference mix, so it is felt, not picked out
 
         const g = lin(-o.belowDb);
         const left = wobbleDelay(band, sr, 21, 1.6, 0.37, 0.0);
@@ -103,7 +103,7 @@ function createFxPlusEngine(studio) {
 
         let active = 0; for (const a of act) if (a > 0.5) active++;
 
-        const depth = Math.min(3.2, Math.max(0, o.depthDb));
+        const depth = Math.min(o.maxDb || 3.2, Math.max(0, o.depthDb));
         const cut = studio.design.peaking(o.centerHz, -depth, o.q, sr);
 
         const channels = beatChannels.map((x) => {
@@ -210,14 +210,53 @@ function createFxPlusEngine(studio) {
 
         const o = Object.assign({ belowDb: 9 }, options || {});
         const mono = toMono(placed);
-        const band = studio.runCascade(mono, [studio.design.highpass(250, sr), studio.design.lowpass(9000, sr)]);
+        const band = studio.runCascade(mono, [studio.design.highpass(250, sr), studio.design.lowpass(5000, sr)]);   // v2.56.0: dark like a reference mix, so it is felt, not picked out
         const g = lin(-o.belowDb), d = Math.round(0.011 * sr);
         const left = new Float32Array(band.length), right = new Float32Array(band.length);
         for (let i = 0; i < band.length; i++) { left[i] = band[i] * g * 0.6; if (i >= d) right[i] = band[i - d] * g; }
         return { channels: [left, right], belowDb: o.belowDb };
     }
 
-    return { doubler, duckBeatMid, voiceActivity, echoTime, room, reverbTime, harmonyStem, toMono };
+
+    // ---- v2.46.0: clarity on small speakers ------------------------------------------------------------------------------------------------
+    // The band the voice is understood in is 1-4 kHz, and a phone speaker plays little below about 300 Hz and above about 8 kHz. Three helpers:
+    //  * phoneView(x, sr): the mix as a phone plays it (mono, 300 Hz to 8 kHz)
+    //  * clarityCheck(voice, beat, sr): while the voice sings, how far it stands above the beat in 1-4 kHz on that phone view
+    //  * harmonicLift(channels, sr, o): a gentle exciter. The voice's body (250-1100 Hz) is lightly saturated and only the new harmonics above
+    //    1.4 kHz are mixed back in, so a speaker that cannot play the low notes still hears the voice (the "missing fundamental" effect)
+    function bq(x, filters) { return studio.runCascade(x, filters); }
+    function phoneView(x, sr) {
+        return bq(x, [studio.design.highpass(300, sr), studio.design.highpass(300, sr), studio.design.lowpass(8000, sr)]);
+    }
+    function clarityCheck(voiceMono, beatMono, sr, options) {
+        const o = Object.assign({ lo: 1000, hi: 4000, win: 0.5 }, options || {});
+        const v = bq(phoneView(voiceMono, sr), [studio.design.highpass(o.lo, sr), studio.design.lowpass(o.hi, sr)]);
+        const b = bq(phoneView(beatMono, sr), [studio.design.highpass(o.lo, sr), studio.design.lowpass(o.hi, sr)]);
+        const w = Math.max(256, Math.round(o.win * sr)), n = Math.min(v.length, b.length), nw = Math.floor(n / w), pv = [], pb = [];
+        for (let i = 0; i < nw; i++) { let e = 0, f = 0; for (let k = i * w; k < (i + 1) * w; k += 2) { e += v[k] * v[k]; f += b[k] * b[k]; } pv.push(e); pb.push(f); }
+        const sorted = pv.slice().sort((x, y) => x - y), gate = sorted[Math.floor(sorted.length * 0.5)] * 0.25, r = [];
+        for (let i = 0; i < nw; i++) if (pv[i] > gate && pv[i] > 1e-12) r.push(10 * Math.log10((pv[i] + 1e-20) / (pb[i] + 1e-20)));
+        if (r.length < 6) return { medianDb: null, weakDb: null, windows: r.length };
+        r.sort((x, y) => x - y);
+        return { medianDb: r[r.length >> 1], weakDb: r[Math.floor(r.length * 0.2)], windows: r.length };
+    }
+    function harmonicLift(channels, sr, options) {
+        const o = Object.assign({ mix: 0.08, drive: 3, bodyLo: 250, bodyHi: 1100, outLo: 1400, outHi: 4500 }, options || {});
+        const out = channels.map((x) => {
+            const body = bq(x, [studio.design.highpass(o.bodyLo, sr), studio.design.lowpass(o.bodyHi, sr)]);
+            let e = 0; for (let i = 0; i < body.length; i += 4) e += body[i] * body[i];
+            const rms = Math.sqrt(e / Math.max(1, body.length / 4)) + 1e-9, k = o.drive / (rms * 2.5);
+            const sat = new Float32Array(body.length);
+            for (let i = 0; i < body.length; i++) sat[i] = Math.tanh(body[i] * k) / (o.drive * 0.4);
+            const harm = bq(sat, [studio.design.highpass(o.outLo, sr), studio.design.lowpass(o.outHi, sr)]);
+            const y = new Float32Array(x.length);
+            for (let i = 0; i < x.length; i++) y[i] = x[i] + o.mix * (harm[i] || 0) * rms * 8;      // scaled to the body's level, so it follows the singing
+            return y;
+        });
+        return { channels: out };
+    }
+
+    return { doubler, duckBeatMid, voiceActivity, echoTime, room, reverbTime, harmonyStem, toMono, phoneView, clarityCheck, harmonicLift };
 }
 
 if (typeof window !== "undefined" && window.VLStudio) {

@@ -2036,7 +2036,8 @@ function showVocalTempo() {
 
         const arrayBuffer = await file.arrayBuffer();
 
-        return await ctx.decodeAudioData(arrayBuffer);
+        const decodedBuf = await ctx.decodeAudioData(arrayBuffer);
+        return window.VLLite ? window.VLLite.trim(ctx, decodedBuf) : decodedBuf;          // v2.45.1 test length
 
     }
 

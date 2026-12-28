@@ -134,7 +134,9 @@
 
     /** Resolve linear gain for a lane against the lead's measured level. */
     function resolveLaneGain(lane, mainDb) {
-        const g = resolveLaneGainRaw(lane, mainDb), trim = lane.beatTrimDb;
+        let g = resolveLaneGainRaw(lane, mainDb); const trim = lane.beatTrimDb, vol = Number(lane.volDb) || 0;
+        // v2.49.0: the lane's volume slider, on top of the mix level (playback and every export read their gain here)
+        if (vol && g && g.lin > 0 && g.key !== "mute") g = Object.assign({}, g, { db: g.db + vol, lin: g.lin * Math.pow(10, vol / 20) });
         // v2.42.0 Song Doctor balance trim: how far this lead take sits from the others OVER THE BEAT (not just in its own level). Never applied to a lane
         // the user set to "keep as recorded" or mute.
         if (trim && g && g.lin > 0 && g.key !== "keep" && g.key !== "mute") { const k = Math.pow(10, trim / 20); return Object.assign({}, g, { db: g.db + trim, lin: g.lin * k, label: (g.label || "") + " (" + (trim > 0 ? "+" : "") + trim.toFixed(1) + " dB balance)" }); }
@@ -279,7 +281,7 @@
     }
 
     function timelineWidth() {
-        return Math.ceil(totalDuration() * pxPerSec()) + 200;
+        return Math.ceil(totalDuration() * pxPerSec()) + Math.max(200, els.lanes ? Math.ceil(els.lanes.clientWidth / 2) : 0);      // the end can reach the centre too
     }
 
     function assignFile(input, file, nameEl) {
@@ -365,7 +367,7 @@
         const ctx = ensureCtx();
         try {
             const ab = await file.arrayBuffer();
-            const buffer = await ctx.decodeAudioData(ab.slice(0));
+            const buffer = window.VLLite ? window.VLLite.trim(ctx, await ctx.decodeAudioData(ab.slice(0))) : await ctx.decodeAudioData(ab.slice(0));          // v2.45.1 test length
             melody = null;
             beat = { file, buffer, name: file.name, duration: buffer.duration, bpm: 0 };
             if (els.beatName) els.beatName.textContent = file.name;
@@ -410,7 +412,7 @@
         return {
             beat: beat.buffer ? { buffer: beat.buffer, name: beat.name, bpm: beat.bpm || 0, keyLabel: beat.info && beat.info.key ? beat.info.key.label : (beat.key && beat.key.label) || null, noMelody: beat.noMelody === true, corrected: !!(beat.info && beat.info.source && (beat.info.source.bpm === "set by you" || beat.info.source.key === "set by you")) } : null,
             lanes: lanes.map((l) => Object.assign(plain(l, ["clips", "armed"]), {
-                clips: l.clips.map((c) => Object.assign(plain(c, ["buffer", "file", "blob", "fxHistory", "original"]), { buffer: c.buffer, produced: !!(ap && ap.isDone && ap.isDone(c) && c.apProduced) }))   // (v2.41.0: "original" holds an AudioBuffer for Undo; it cannot be stored, and left in it made every autosave of a produced project fail)
+                clips: l.clips.map((c) => Object.assign(plain(c, ["buffer", "file", "blob", "fxHistory", "original", "dry"]), { buffer: c.buffer, dry: c.dry, produced: !!(c.apProduced || (c.fxLog && c.fxLog.length)) }))        // v2.45.1: produced for real = Autopilot finished it, or it carries the log of what was done (the parts a lane is split into have no mark of their own)   // (v2.41.0: "original" holds an AudioBuffer for Undo; it cannot be stored, and left in it made every autosave of a produced project fail)
             })),
             melody: melody && melody.buffer ? { buffer: melody.buffer, on: melody.on !== false, seed: melody.seed, opts: melody.opts, report: melody.report, notes: melody.notes } : null,
             playhead, zoom
@@ -525,7 +527,7 @@
             try {
                 status("Importing " + file.name + "…");
                 const ab = await file.arrayBuffer();
-                const buffer = await ctx.decodeAudioData(ab.slice(0));
+                const buffer = window.VLLite ? window.VLLite.trim(ctx, await ctx.decodeAudioData(ab.slice(0))) : await ctx.decodeAudioData(ab.slice(0));          // v2.45.1 test length
                 const start = playhead; // land at playhead so you can place adlibs mid-song
                 const takeNum = lane.clips.length + 1;
                 lane.clips.push({
@@ -728,6 +730,18 @@
             }
             const TUNE_MODES = { auto: "Auto", off: "Off (as sung)", light: "Light", natural: "Natural", full: "Full (snap to key)" };
             const tuneCur = lane.tuneMode || "auto";
+            const SRC_MODES = { auto: "Auto (detect)", raw: "Raw recording", produced: "Already produced" };
+            const srcCur = lane.sourceMode || "auto";
+            const srcHtml = lane.type === "harmony" ? "" : '<div class="lane-harmony-wrap" title="Is this a raw recording, or a vocal that is already finished (taken from a released record, or produced in a studio)? A finished vocal is left as it is: no tuning, doubles, widening or room added; only its level is set. Auto detects it from how wide it is and whether it is already pitch-corrected. Changing it re-does just this lane.">' +
+                '<label class="lane-level-label">Source</label>' +
+                '<select class="lane-harmony-select" data-act="srcmode" aria-label="Source of ' + escapeAttr(lane.name) + '">' +
+                Object.keys(SRC_MODES).map((k) => '<option value="' + k + '"' + (k === srcCur ? " selected" : "") + ">" + SRC_MODES[k] + "</option>").join("") + "</select></div>";
+            const DBL_MODES = { auto: "Auto (ambient)", off: "Off", subtle: "Subtle", full: "Full (obvious)" };
+            const dblCur = lane.doubleMode || "auto";
+            const dblHtml = lane.type !== "main" ? "" : '<div class="lane-harmony-wrap" title="The doubles and the shimmer (ghost harmony, echo) Autopilot puts on this lead. Auto keeps them low and dark so they thicken the voice without sounding like a second singer. Changing it re-does just this lane (a clip with notes you fixed by hand is left alone).">' +
+                '<label class="lane-level-label">Doubles</label>' +
+                '<select class="lane-harmony-select" data-act="dblmode" aria-label="Doubles for ' + escapeAttr(lane.name) + '">' +
+                Object.keys(DBL_MODES).map((k) => '<option value="' + k + '"' + (k === dblCur ? " selected" : "") + ">" + DBL_MODES[k] + "</option>").join("") + "</select></div>";
             const PANS = { "-0.75": "Left 75", "-0.5": "Left 50", "-0.25": "Left 25", "0": "Center", "0.25": "Right 25", "0.5": "Right 50", "0.75": "Right 75" };
             const panHtml = lane.type === "main" || lane.type === "harmony" ? "" : '<div class="lane-harmony-wrap" title="Where this lane sits left to right in the mix sent to the Pipeline. Center keeps it as it is.">' +
                 '<label class="lane-level-label">Pan</label>' +
@@ -751,12 +765,16 @@
                 levelOpts +
                 "</select>" +
                 autoHint +
-                harmHtml + adlibHtml + tuneHtml + panHtml +
+                harmHtml + adlibHtml + srcHtml + tuneHtml + dblHtml + panHtml +
                 "</div>" +
                 '<div class="lane-btns">' +
+                '<button type="button" class="lane-btn lane-m' + (lane.muted ? " is-on" : "") + '" data-act="mute" aria-pressed="' + !!lane.muted + '" aria-label="Mute lane">M</button>' +
+                '<button type="button" class="lane-btn lane-s' + (lane.solo ? " is-on" : "") + '" data-act="solo" aria-pressed="' + !!lane.solo + '" aria-label="Solo lane">S</button>' +
                 '<button type="button" class="lane-btn' + (lane.armed ? " is-on" : "") + '" data-act="arm" title="Arm for record" aria-label="Arm for record">' + (window.VLI ? VLI("record", 14) : "R") + '</button>' +
                 '<button type="button" class="lane-btn" data-act="del" title="Delete lane" aria-label="Delete lane">' + (window.VLI ? VLI("trash", 15) : "×") + '</button>' +
-                "</div></div>" +
+                "</div>" +
+                '<input type="range" class="lane-vol" min="-18" max="9" step="1" value="' + (Number(lane.volDb) || 0) + '" aria-label="Volume for ' + escapeAttr(lane.name) + '" title="Volume (double-tap to reset)">' +
+                "</div>" +
                 '<div class="studio-lane-track"></div>';
 
             const track = row.querySelector(".studio-lane-track");
@@ -786,6 +804,12 @@
             });
 
             row.querySelector('[data-act="arm"]').addEventListener("click", () => armLane(lane.id));
+            const replay = () => { const b = document.getElementById("tr-play"); if (isPlaying && !isRecording && b) { b.click(); b.click(); } };
+            row.querySelector('[data-act="mute"]').addEventListener("click", () => { lane.muted = !lane.muted; renderLanes(); replay(); });
+            row.querySelector('[data-act="solo"]').addEventListener("click", () => { lane.solo = !lane.solo; renderLanes(); replay(); });
+            const vol = row.querySelector(".lane-vol"), setVol = (v) => { lane.volDb = v; vol.value = v; status(lane.name + " volume " + (v > 0 ? "+" : "") + v + " dB"); replay(); };
+            vol.addEventListener("change", () => setVol(Number(vol.value)));
+            vol.addEventListener("dblclick", () => setVol(0));
             row.querySelector(".studio-lane-head").addEventListener("click", (e) => { if (!e.target.closest("button,select,input")) setActiveLane(lane.id); });
             row.querySelector('[data-act="del"]').addEventListener("click", () => {
                 (async function () {
@@ -805,6 +829,32 @@
             if (levelSel) {
                 levelSel.addEventListener("change", (e) => setMixLevel(lane.id, e.target.value));
                 levelSel.addEventListener("click", (e) => e.stopPropagation());
+            }
+            const srcSel = row.querySelector('[data-act="srcmode"]');
+            if (srcSel) {
+                srcSel.addEventListener("click", (e) => e.stopPropagation());
+                srcSel.addEventListener("change", async (e) => {
+                    lane.sourceMode = e.target.value === "auto" ? undefined : e.target.value;
+                    const ap = window.VLStudioAutopilot;
+                    if (!ap || !ap.retuneLane || !lane.clips.some((c) => c.buffer)) { status(lane.name + ": source set to " + e.target.value + " (used when Autopilot runs)"); return; }
+                    status(lane.name + ": redoing it as " + e.target.value + "…");
+                    const r = await ap.retuneLane(lane);
+                    renderLanes();
+                    status(r === "hand" ? lane.name + " has notes you fixed by hand, so I left it exactly as it is." : r === "busy" ? "Autopilot is busy; try again in a moment." : lane.name + ": source set to " + e.target.value + ".");
+                });
+            }
+            const dblSel = row.querySelector('[data-act="dblmode"]');
+            if (dblSel) {
+                dblSel.addEventListener("click", (e) => e.stopPropagation());
+                dblSel.addEventListener("change", async (e) => {
+                    lane.doubleMode = e.target.value === "auto" ? undefined : e.target.value;
+                    const ap = window.VLStudioAutopilot;
+                    if (!ap || !ap.retuneLane || !lane.clips.some((c) => c.buffer)) { status(lane.name + ": doubles set to " + e.target.value + " (used when Autopilot runs)"); return; }
+                    status(lane.name + ": redoing its doubles…");
+                    const r = await ap.retuneLane(lane);
+                    renderLanes();
+                    status(r === "hand" ? lane.name + " has notes you fixed by hand, so I left it exactly as it is." : r === "busy" ? "Autopilot is busy; try again in a moment." : lane.name + ": doubles set to " + e.target.value + ".");
+                });
             }
             const panSel = row.querySelector('[data-act="pan"]');
             if (panSel) {
@@ -976,6 +1026,7 @@
         if (!ph) return;
         const x = playhead * pxPerSec() - (els.lanes ? els.lanes.scrollLeft : 0);
         ph.style.transform = "translateX(" + x + "px)";
+        centre();
         ph.dataset.time = fmt(playhead);
         if (scrubbing) { const chip = ph.querySelector(".ph-time"); if (chip) chip.textContent = fmt(playhead); }
         ph.classList.toggle("is-armed", !isPlaying && !isRecording && lanes.some((l) => l.armed));   // red = recording starts here
@@ -994,16 +1045,34 @@
         }
     }
 
-    // While playing or recording the view turns the page when the playhead reaches the right edge
-    function followPlayhead() {
-        const host = els.lanes;
-        if (!host || scrubbing || Date.now() - lastUserScroll < 1800) return;
-        const head = document.querySelector(".studio-ruler-head");
-        const view = host.clientWidth - (head ? head.offsetWidth : 0);
-        if (view <= 0) return;
-        const x = playhead * pxPerSec() - host.scrollLeft;
-        if (x > view * 0.9 || x < 0) host.scrollLeft = Math.max(0, playhead * pxPerSec() - view * 0.12);
+    // v2.81.0: the playhead stays in the middle and the lanes move under it, as in other DAWs
+    let autoLeft = -1, wired = null, rescrub = 0;
+    function centre() {
+        const host = els.lanes; if (!host || !host.clientWidth) return;
+        if (wired !== host) { wired = host; host.addEventListener("scroll", onTimelineScroll, { passive: true }); window.addEventListener("resize", () => centre()); }
+        const half = Math.round(host.clientWidth / 2);
+        let css = document.getElementById("vl-centre"); if (!css) { css = document.createElement("style"); css.id = "vl-centre"; document.head.appendChild(css); }
+        const rule = "body .app-shell, body .app-shell [class*='studio']{--lane-head:" + half + "px!important}";
+        if (css.textContent !== rule) { css.textContent = rule; setTimeout(() => renderLanes(), 0); }
+        if (isPlaying || isRecording || Date.now() - lastUserScroll > 500) {
+            const want = Math.max(0, Math.round(playhead * pxPerSec()));
+            if (Math.abs(host.scrollLeft - want) > 1) { autoLeft = want; host.scrollLeft = want; }
+        }
+        headWidth(host, half);
     }
+    function headWidth(host, half) {                    // full names at the start; they slide away to an icon
+        const vis = Math.max(46, half - host.scrollLeft);
+        document.body.style.setProperty("--head-vis", vis + "px"); document.body.classList.toggle("head-mini", vis < 90);
+    }
+    function onTimelineScroll() {
+        const host = els.lanes; headWidth(host, Math.round(host.clientWidth / 2));
+        if (Math.abs(host.scrollLeft - autoLeft) < 2 || isRecording) return;      // our own scrolling
+        lastUserScroll = Date.now();
+        playhead = host.scrollLeft / pxPerSec();
+        if (els.trScrub) { els.trScrub.max = Math.max(Number(els.trScrub.max) || 1, Math.floor(playhead * 1000)); els.trScrub.value = Math.floor(playhead * 1000); }
+        clearTimeout(rescrub); rescrub = setTimeout(() => els.trScrub && els.trScrub.dispatchEvent(new Event("input")), 80);
+    }
+    function followPlayhead() { centre(); }
 
     // The playhead snaps to the nearest beat when the tempo is known (punch in on the beat, like any DAW)
     function snapTime(t) {
@@ -1083,7 +1152,7 @@
 
         const mainDb = mainReferenceDb();
         lanes.forEach((lane) => {
-            if (lane.muted) return;
+            if (lane.muted || (!lane.solo && lanes.some((l) => l.solo))) return;          // solo is for listening only, not for exports
             const resolved = resolveLaneGain(lane, mainDb);
             if (resolved.key === "mute" || resolved.lin <= 0) return;
             const levelLin = resolved.lin;
@@ -1750,9 +1819,22 @@
         return offline.startRendering();
     }
 
-    async function renderCompositeVocal() {
+    // v2.54.0: an already-mixed vocal (marked so, read as so, or plainly stereo) skips the vocal processing altogether
+    function isFinishedVocal(l) {
+        if (l.sourceMode === "raw") return false;
+        if (l.sourceMode === "produced" || (l.voiceInfo && l.voiceInfo.produced)) return true;
+        return l.clips.some((c) => {
+            const b = c.buffer; if (!b || b.numberOfChannels < 2) return false;
+            const L = b.getChannelData(0), R = b.getChannelData(1); let m = 0, s = 0;
+            for (let i = 0; i < L.length; i += 7) { m += (L[i] + R[i]) ** 2; s += (L[i] - R[i]) ** 2; }
+            return s > m * 0.01;                              // sides within 20 dB of the centre: a raw mic take has none
+        });
+    }
+
+    async function renderCompositeVocal(only) {          // takes are read through VLDry.pick: without Auto FX
         // Include muted-by-mix mute skip; harmony lanes can be empty if they will generate from main
         const active = lanes.filter((l) => {
+            if (only && !only(l)) return false;
             if ((l.mixLevel || defaultMixLevel(l.type)) === "mute") return false;
             if (l.clips.length) return true;
             if (l.type === "harmony" && harmonyDegreesFor(l) > 0) return true;
@@ -1843,6 +1925,11 @@
         if (mainLane) mainLane.clips.forEach((c) => { dur = Math.max(dur, c.start + c.duration); });
         items.forEach((it) => { dur = Math.max(dur, it.clip.start + it.buf.duration); });
         const length = Math.max(1, Math.ceil(dur * sr));
+        items.forEach((it) => { if (window.VLDry && it.clip && it.buf === it.clip.buffer) it.buf = window.VLDry.pick(it.clip); });
+        if (window.VLExtras && window.VLExtras.get().match && items.length > 1) {          // other voices are turned toward the first main voice
+            const lead = items.find((it) => it.lane.type === "main" && !it.harm);
+            if (lead) items.forEach((it) => { if (it.lane !== lead.lane && it.lane.type === "main" && !it.harm) it.gLin *= window.VLExtras.matchGain(lead.buf.getChannelData(0), it.buf.getChannelData(0)); });
+        }
         // Stereo only when an FX Rack effect (or a backing look) made a clip stereo (widener, doubler, chorus...). Plain mono sessions render as before.
         const wantStereo = items.some((it) => it.buf.numberOfChannels > 1 || (it.lane.pan && !it.harm));
         const nch = wantStereo ? 2 : 1;
@@ -1997,15 +2084,15 @@
         }
 
         try {
-            const ap = window.VLStudioAutopilot;
-            if (ap && ap.on && ap.runNow) {                                     // Autopilot runs here only, right before the hand-over
-                status("Autopilot is producing your vocals…");
-                let apResult = null;
-                try { apResult = await ap.runNow(); } catch (apErr) { console.warn("Autopilot before send failed", apErr); }
-                if (apResult === "cancelled") { status("Stopped. Nothing was sent. Tap Send again whenever you are ready; the takes Autopilot finished keep their changes (Undo is on each clip)."); return; }     // v2.26.2: Cancel on the progress bar
-            }
+            // v2.74.0: sending never changes the takes. Pipeline does all the processing once; Studio effects are applied only when you ask
             status("Rendering composite vocal…");
-            const composite = await renderCompositeVocal();
+            const finished = lanes.filter((l) => l.clips.length && !l.muted && isFinishedVocal(l));
+            const hasRaw = lanes.some((l) => l.clips.length && !l.muted && !isFinishedVocal(l));
+            const beside = finished.length && hasRaw && beat.buffer ? await renderCompositeVocal((l) => finished.indexOf(l) >= 0) : null;
+            const composite = await renderCompositeVocal(beside ? (l) => finished.indexOf(l) < 0 : null);
+            window.VLAllProduced = !!finished.length && !hasRaw;
+            window.VLBesideDb = 0;
+            window.VLNoDouble = !!(window.VLStudioAutopilot && window.VLStudioAutopilot.on);   // Studio has placed its own doubles
             if (!composite || !composite.file) {
                 status("Nothing to send");
                 return;
@@ -2019,6 +2106,35 @@
                     for (let i = 0; i < o.length; i++) o[i] = x[i] + (i < y.length ? y[i] : 0);
                 }
                 beatFile = new File([audioBufferToWav(mixed)], (beat.name || "beat") + " + melody.wav", { type: "audio/wav" });
+            }
+            if (beside && beside.file) {          // finished vocals ride with the instrumental, at their Studio level
+                const bytes = async (f) => ensureCtx().decodeAudioData(await f.arrayBuffer());
+                const base = beatFile ? await bytes(beatFile) : beat.buffer, extra = await bytes(beside.file);
+                const o = new OfflineAudioContext(2, Math.max(base.length, Math.ceil(extra.duration * base.sampleRate)), base.sampleRate);
+                const power = (x) => { const d = x.getChannelData(0); let p = 0; for (let i = 0; i < d.length; i += 5) p += d[i] * d[i]; return p; };
+                window.VLBesideDb = 10 * Math.log10(1 + power(extra) / (power(base) || 1));
+                [base, extra].forEach((b) => { const n = o.createBufferSource(); n.buffer = b; n.connect(o.destination); n.start(); });
+                beatFile = new File([audioBufferToWav(await o.startRendering())], (beat.name || "beat") + " + finished vocal.wav", { type: "audio/wav" });
+                status(finished.map((l) => l.name).join(", ") + ": already mixed, so only its level was set.");
+                window.VLBeside = finished.map((l) => l.name);
+            }
+            // creative touches: made from the raw voice, but laid beside it, so Pipeline never tunes or compresses them
+            const want = window.VLExtras && window.VLExtras.get();
+            if (want && (want.echo || want.harmony) && composite && composite.file && beat.buffer) {
+                status("Adding your extras on their own layer…");
+                try {
+                    const bytes = async (f) => ensureCtx().decodeAudioData(await f.arrayBuffer());
+                    const voice = await bytes(composite.file), base = beatFile ? await bytes(beatFile) : beat.buffer;
+                    const k = beat.info && beat.info.key, chs = []; for (let c = 0; c < voice.numberOfChannels; c++) chs.push(voice.getChannelData(c));
+                    const made = await window.VLExtras.layer(chs, voice.sampleRate, { bpm: beat.bpm || 0, key: k ? { rootPc: k.rootPc, scale: k.scale, refCents: k.refCents || 0 } : null }, want);
+                    window.VLExtrasReport = made.done;
+                    if (made.done.length) {
+                        const extra = bufferFromChannels(made.channels, voice.sampleRate);
+                        const o = new OfflineAudioContext(2, Math.max(base.length, Math.ceil(extra.duration * base.sampleRate)), base.sampleRate);
+                        [base, extra].forEach((b) => { const n = o.createBufferSource(); n.buffer = b; n.connect(o.destination); n.start(); });
+                        beatFile = new File([audioBufferToWav(await o.startRendering())], (beat.name || "beat") + " + extras.wav", { type: "audio/wav" });
+                    }
+                } catch (err) { console.warn("Extras failed", err); status("The extras could not be made, so your song is being sent without them."); }
             }
             if (!beatFile && beat.buffer) {
                 const wav = audioBufferToWav(beat.buffer);
@@ -2056,7 +2172,7 @@
                         const sr = l.clips[0].buffer.sampleRate; let end = 0; l.clips.forEach((c) => { if (c.buffer) end = Math.max(end, c.start + c.buffer.duration); });
                         const tl = new Float32Array(Math.ceil(end * sr) + 1); l.clips.forEach((c) => { if (!c.buffer) return; const d = c.buffer.getChannelData(0), o = Math.floor(c.start * sr); for (let i = 0; i < d.length && o + i < tl.length; i++) tl[o + i] += d[i]; });
                         const names = Array.from(new Set(l.clips.map((c) => (c.name || "").replace(/\.[a-z0-9]+$/i, "")).filter(Boolean)));
-                        return { name: l.name, label: names.length ? names.slice(0, 2).join(" + ") : l.name, ranges: SDa.activityRanges(tl, sr), delivery: l.voiceInfo ? l.voiceInfo.delivery : null, score: l.voiceInfo ? l.voiceInfo.score : null, overridden: !!(l.voiceInfo && l.voiceInfo.overridden) };
+                        return { name: l.name, label: names.length ? names.slice(0, 2).join(" + ") : l.name, ranges: SDa.activityRanges(tl, sr), delivery: l.voiceInfo ? l.voiceInfo.delivery : null, produced: !!(l.voiceInfo && l.voiceInfo.produced), score: l.voiceInfo ? l.voiceInfo.score : null, overridden: !!(l.voiceInfo && l.voiceInfo.overridden) };
                     }).filter((x) => x.ranges.length);
                     window.dispatchEvent(new CustomEvent("vl-singers-changed"));
                 }

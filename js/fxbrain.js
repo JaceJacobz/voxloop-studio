@@ -427,6 +427,13 @@
         const g = GENRE[B.genreId] || GENRE.universal, sm = STYLE_MUL[style] || STYLE_MUL.polished;
         const beatMs = B.bpm ? 60000 / B.bpm : 600;
         const gentle = prof.quality < 0.7;                                   // a rough take gets gentler boosts (boosting lifts the noise too)
+        // v2.45.3: a vocal that is already produced (the person says so, or it shows: wide in stereo, already tuned) is not tuned, doubled, widened,
+        // re-roomed or re-toned a second time: that put new doubles on top of the record's own. Only its place in the mix (its level) is set.
+        if (V.sourceMode === "produced" || (V.sourceMode !== "raw" && V.produced && V.produced.is && type !== "harmony")) {
+            const why = V.sourceMode === "produced" ? "you marked it as already produced" : V.produced.why.join(" and ");
+            say(true, "This take is already produced (" + why + "), so Autopilot leaves it as it is: no tuning, doubles, widening, room or tone change. Only its level in the mix is set. (Lane menu 'Source' changes this.)");
+            return { findings: find, chain, levelRel: null, levelWhy: "", stereo: null, partLevel: null, produced: true };
+        }
 
         // ---- pitch (v2.26.0): FIRST the notes are drawn where they belong, the way a producer does it in a Melodyne-style graph (the Pitch editor);
         // THEN the tuner polishes what is left. A vocal sung in another key is moved into the beat's key as a whole before any note is touched.
@@ -671,6 +678,26 @@
         return { level };
     }
 
+    // Is this take ALREADY a finished, produced vocal (a stem taken from a released record, a vocal that went through a studio)? Two signs that a raw
+    // recording does not show, measured on the real files: it is genuinely WIDE (side/mid >= 0.15; a phone or mic recording is two copies of one
+    // channel, ratio under 0.04; the produced stem was 0.48) and/or its notes sit on the semitone grid (72% within 12 cents of it; raw takes 25-35%,
+    // chance 24%), which means the pitch was already corrected. Either one is enough to leave the take alone (v2.45.3).
+    function producedSigns(widthRatio, pitch) {
+        const out = { wide: widthRatio >= 0.15, tuned: false, widthRatio: +widthRatio.toFixed(3), grid: null, is: false, why: [] };
+        try {
+            const m = pitch && pitch.midi ? Array.from(pitch.midi).filter((x) => Number.isFinite(x)) : [];
+            if (m.length >= 150) {
+                const dev = m.map((x) => (x - Math.round(x)) * 100), srt = dev.slice().sort((a, b) => a - b), off = srt[srt.length >> 1];
+                out.grid = +(dev.filter((d) => Math.abs(d - off) < 12).length / dev.length).toFixed(2);
+                out.tuned = out.grid >= 0.55;
+            }
+        } catch (e) { /* optional */ }
+        if (out.wide) out.why.push("it is already wide in stereo (a recording is not)");
+        if (out.tuned) out.why.push(Math.round(out.grid * 100) + "% of its notes already sit on the note grid (it was pitch-corrected)");
+        out.is = out.wide || out.tuned;
+        return out;
+    }
+
     // How wide is this recording already? (a backing part that was recorded in stereo does not need a stereo pair made from it)
     function stereoWidth(ch) {
         if (!ch || ch.length < 2) return 0;
@@ -750,7 +777,7 @@
         let passages = null;
         if (!ctx.noPassages && root.VLPassages && pitch && pitch.midi) { try { passages = root.VLPassages.analyze(ch, sr, { midi: pitch.midi, hop: pitch.hop, sr: pitch.sr || sr }); } catch (e) { passages = null; } }
 
-        const V = { meas, prof, pitch, keyNote, noise, forceTune: ctx.forceTune, key, B, type, role: ctx.role || null, tuneMode: /^(off|light|natural|full)$/.test(ctx.tuneMode || "") ? ctx.tuneMode : "auto", lineInfo, passages, stereo: stereoWidth(ch), ch, sr, partKind: ctx.partKind || null, partInfo: ctx.partInfo || null };
+        const V = { meas, prof, pitch, keyNote, noise, forceTune: ctx.forceTune, key, B, type, role: ctx.role || null, tuneMode: /^(off|light|natural|full)$/.test(ctx.tuneMode || "") ? ctx.tuneMode : "auto", lineInfo, passages, stereo: stereoWidth(ch), produced: producedSigns(stereoWidth(ch), pitch), sourceMode: /^(raw|produced)$/.test(ctx.sourceMode || "") ? ctx.sourceMode : "auto", ch, sr, partKind: ctx.partKind || null, partInfo: ctx.partInfo || null };
         await planNotesFor(V, ctx);
         return V;
     }
@@ -777,7 +804,7 @@
         const style = ctx.style || "polished", type = V.type;
         if (V.quiet) return { findings: [{ ok: true, text: "Almost no singing here, so I left it alone." }], chain: [], meas: V.meas };
         const r = decide(type, V, V.B, style, V.key);
-        return { findings: r.findings, chain: r.chain, meas: V.meas, key: V.key, pitch: V.pitch, prof: V.prof, lineInfo: V.lineInfo, passages: V.passages, notePlan: V.notePlan, levelRel: r.levelRel, levelWhy: r.levelWhy, stereo: r.stereo, partLevel: r.partLevel, V };
+        return { produced: !!r.produced, findings: r.findings, chain: r.chain, meas: V.meas, key: V.key, pitch: V.pitch, prof: V.prof, lineInfo: V.lineInfo, passages: V.passages, notePlan: V.notePlan, levelRel: r.levelRel, levelWhy: r.levelWhy, stereo: r.stereo, partLevel: r.partLevel, V };
     }
 
     async function analyzeClip(ch, sr, ctx) {
@@ -814,8 +841,15 @@
             (B.sections || []).forEach((s) => {
                 const a = Math.max(0, rel(s.start)), b = Math.min(clipDur, rel(s.end));
                 if (b - a < 1.5) return;
-                const level = Math.round(clamp(-11 + 5 * energy * g.dbl, -12, -5)), delay = Math.round(clamp(14 + 8 * (1 - (B.busy || 0.5)), 12, 24));
-                zones.push({ start: a, end: b, label: "Doubles in the big section", chain: [mkItem("doubler", { level, delay, spread: 85 }, "Doubles the lead only where the beat is biggest, at " + level + " dB and " + delay + " ms, tight enough to sound like one thick voice.")] });
+                // v2.45.2: a double is AMBIENCE (thickness you feel, not a second voice you hear). It was -12 to -5 dB, 18 ms, 6 cents, bright and wide, which
+                // reads as a backing singer. Now -20 to -13 dB (auto), a darker copy 20-30 ms behind with little drift; the lane's "Doubles" menu can turn it
+                // off, keep it subtle, or give back the old, obvious double ("full").
+                const dm = who && who.doubleMode || "auto";
+                if (dm === "off" || dm === "auto") return;          // v2.70.0: Auto uses the Pipeline ambience instead of a copy
+                const base = dm === "full" ? Math.round(clamp(-11 + 5 * energy * g.dbl, -12, -5)) : dm === "subtle" ? Math.round(clamp(-33 + 4 * energy * g.dbl, -33, -27)) : Math.round(clamp(-33 + 4 * energy * g.dbl, -34, -27));   // measured: the two voices of the Doubler add up, so the real level sits 1-2 dB above the setting
+                const level = base, delay = dm === "full" ? Math.round(clamp(14 + 8 * (1 - (B.busy || 0.5)), 12, 24)) : Math.round(clamp(9 + 6 * (1 - (B.busy || 0.5)), 9, 15));   // v2.46.1: 9-15 ms (thickness); 20-30 ms is the classic slap that is heard as a repeat
+                const dprm = dm === "full" ? { level, delay, spread: 85 } : { level, delay, spread: 40, detune: 5, tone: 5500 };
+                zones.push({ start: a, end: b, label: "Doubles in the big section", chain: [mkItem("doubler", dprm, "Doubles the lead only where the beat is biggest, at " + level + " dB and " + delay + " ms" + (dm === "full" ? ", tight enough to sound like one thick voice." : ", darker and low, so it thickens the voice without sounding like a second singer."))] });
             });
         }
         if (flavors.harmony) {
@@ -876,7 +910,8 @@
         if (flavors.resonance && who && who.prof && root.VLResonance) {
             // the shimmer layer: every number is calculated from this beat and this vocal, and it may decide not to run
             const rp = root.VLResonance.plan({ vibe: B, prof: who.prof, genreId: B.genreId, bpm: B.bpm, beatMs, key: who.key }, intensity === "subtle" ? "subtle" : intensity === "lots" ? "bold" : "auto");
-            if (rp.use) zones.push({ start: 0, end: clipDur, label: "Resonance (shimmer)", chain: [mkItem("resonance", { amount: 100, halo: rp.params.halo, dblDelay: rp.params.dblDelay, dblDrift: rp.params.dblDrift, dblBelow: rp.params.dblBelow, echoTime: rp.params.echoTime, echoBelow: rp.params.echoBelow, haloBelow: rp.params.haloBelow, tone: rp.params.dblLp }, rp.notes[0])] });
+            const dmR = who.doubleMode || "auto", amb = dmR === "full" ? 0 : dmR === "subtle" ? 9 : 5;   // v2.45.2: the ghost harmony, double and echo of the shimmer layer sit deeper (5 dB; 9 subtle)
+            if (rp.use && dmR !== "off" && dmR !== "auto") zones.push({ start: 0, end: clipDur, label: "Resonance (shimmer)", chain: [mkItem("resonance", { amount: 100, halo: rp.params.halo, dblDelay: rp.params.dblDelay, dblDrift: rp.params.dblDrift, dblBelow: Math.min(30, rp.params.dblBelow + amb), echoTime: rp.params.echoTime, echoBelow: Math.min(34, rp.params.echoBelow + amb), haloBelow: Math.min(34, rp.params.haloBelow + amb), tone: rp.params.dblLp }, rp.notes[0])] });
             else zones.skippedResonance = rp.notes[0];
         }
         if (flavors.orbit) {
@@ -956,9 +991,9 @@
             const chans = []; for (let c = 0; c < clip.buffer.numberOfChannels; c++) chans.push(clip.buffer.getChannelData(c));
             const sr = clip.buffer.sampleRate, hand = POL ? POL.handPitched(clip) : false;
             say("Listening to " + lane.name + (jobs.length > 1 ? " (" + (listened + 1) + " of " + jobs.length + ")" : "") + "…");
-            const V = await listen(chans, sr, { type: lane.type, tuneMode: lane.tuneMode, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, handPitched: hand, signal: sig });
+            const V = await listen(chans, sr, { type: lane.type, tuneMode: lane.tuneMode, sourceMode: lane.sourceMode, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, handPitched: hand, signal: sig });
             // v2.44.5: what each LEAD lane sounds like on its own (one singer, or one part), so the Pipeline can judge singer by singer
-            try { if (lane.type === "main" && V && V.prof) { const vd = V.prof.voice && V.prof.voice.delivery, secs = clip.buffer.duration; if (!lane.voiceInfo || secs > lane.voiceInfo.secs) lane.voiceInfo = { delivery: V.prof.delivery, score: vd && vd.score != null ? vd.score : null, secs, overridden: !!(V.prof.voice && V.prof.voice.overridden) }; } } catch (viErr) { /* optional */ }
+            try { if (lane.type === "main" && V && V.prof) { const vd = V.prof.voice && V.prof.voice.delivery, secs = clip.buffer.duration; if (!lane.voiceInfo || secs > lane.voiceInfo.secs) lane.voiceInfo = { delivery: V.prof.delivery, score: vd && vd.score != null ? vd.score : null, secs, overridden: !!(V.prof.voice && V.prof.voice.overridden), produced: V.sourceMode === "produced" || (V.sourceMode !== "raw" && !!(V.produced && V.produced.is)) }; } } catch (viErr) { /* optional */ }
             listened++; prog.done += clip.buffer.duration * W.listen;
             tick(lane.name); say("Listened to " + lane.name + " (" + listened + " of " + jobs.length + ")");
             return { lane, clip, chans, sr, V, hand };
@@ -1022,7 +1057,7 @@
             const pc = sliceCh(chans, sr, part.start, part.end);
             const info = { kind: part.kind, db: part.passage ? part.passage.db : pas.baseline && pas.baseline.db, baselineDb: pas.baseline ? pas.baseline.db : null };
             const shift = V.notePlan ? V.notePlan.shift || 0 : undefined;
-            const Vp = await listen(pc, sr, { type: lane.type, tuneMode: lane.tuneMode, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, noPassages: true, partKind: part.kind, partInfo: info, transpose: shift, handPitched: it.hand, signal: sig });
+            const Vp = await listen(pc, sr, { type: lane.type, tuneMode: lane.tuneMode, sourceMode: lane.sourceMode, style: opts.style, beat, voiceOverride: opts.voiceOverride, beatKeyConfidence: keyExact, noPassages: true, partKind: part.kind, partInfo: info, transpose: shift, handPitched: it.hand, signal: sig });
             partV.set(part, Vp); partsDone++; prog.done += (part.end - part.start) * W.part;
             say("Listened to " + partsDone + " of " + partJobs.length + " parts");
         }, sig);
@@ -1048,8 +1083,8 @@
             };
             const flv = (r) => { let f = opts.flavors || {}; const af = opts.autoFlavors && lane.type === "main" && !it.role ? autoFlavors(beat, r.prof) : null; if (af) { f = af.flavors; r.findings.push({ ok: true, text: "Extras chosen by Autopilot: " + af.why.join(" ") }); } return f; };
             const zonesFor = (r, p, f, start, dur, li) => {
-                if (!r.meas || it.role === "harmony") return [];
-                const z = flavourZones(r.meas, f, beat, start, dur, lane.type, opts.intensity, { prof: r.prof, key: r.key, lines: li ? li.phrases : null });
+                if (!r.meas || it.role === "harmony" || r.produced) return [];
+                const z = flavourZones(r.meas, f, beat, start, dur, lane.type, opts.intensity, { prof: r.prof, key: r.key, lines: li ? li.phrases : null, doubleMode: lane.doubleMode });
                 for (let k = z.length - 1; k >= 0; k--) if (z[k].chain[0] && z[k].chain[0].type === "harmony" && covered(start + z[k].start, start + z[k].end) >= 0.5) { z.splice(k, 1); z.harmonyCovered = true; }
                 return z;
             };

@@ -2069,3 +2069,198 @@ Before and after clips of his cover (level-matched, left channel only) are in `a
 - **Autopilot saves after every finished lane** (`fxrack.js`), so a closed page loses at most one lane.
 - **Bug fixed: a restored session could never finish Autopilot.** Autopilot marks every lane as done when a run STARTS; the autosave saved that mark, so after a restore the unfinished lanes were treated as finished and skipped ("nothing fresh"). Only lanes that really finished (`clip.apProduced`) are now saved as produced (`daw.js`). Tested: reload after the first lane finished; the restored project kept it, and pressing Autopilot produced only the other lane (26 s) and left the finished one untouched.
 - **Not fixed:** the memory itself. A very long song with many lanes can still be closed by the phone; shorter songs, fewer lanes at once, or closing other apps help. A file picked while the page is being closed is lost with the page (the browser gives it to the old page).
+
+## v2.45.1 (restore marks for split lanes; "Test length" for phones)
+
+- **Your song ("Heaven Baby", 2.6 min, 2 vocals + beat), run end to end in a browser on my side:** Studio Autopilot 2.5 to 3 min, Pipeline about 3.5 min, JS heap peak 1.36 GB, 106 MB of lane audio + 56 MB beat at import. It completes; on a phone the same run is far slower and about the size a phone closes, which is what "cancelling" looks like. Memory is almost the same with 2 lanes as with 11 (the 11-lane song of before peaked at 1.56 GB), so it is dominated by the full-length copies each plugin stage makes, not by the lane count.
+- **Test length (`js/lite.js`):** a menu on the Pipeline upload card and in Studio ("Whole song" / "First 60 s" / "First 90 s") cuts every file loaded afterwards, so vocals and beat stay in step. Measured on the same song at 60 s: lane audio 106 -> 42 MB, Autopilot 172 -> 53 s, JS heap peak 1355 -> 415 MB. An excerpt can be analysed differently (the 60 s cut read 123 BPM / C major; the whole song 93 BPM / C minor), so use it to try the sound, not for the final.
+- **Restore fix, part 2:** the 60 or so clips Autopilot splits a lane into have no `apProduced` mark of their own, so after v2.45.0's restore they were treated as unfinished and the whole Studio run was repeated (a restored 2-lane song spent 140 s redoing it). A clip now counts as produced if it carries the log of what was done (`daw.js`); Remove all effects / Remove effects clear the mark. Measured: restored session starts the Pipeline in 9 s.
+- **Real-song decisions (Auto, no labels):** 93 BPM, C minor; both singers "mixed" (judged singer by singer); timing 837 of 837 syllables tightened (typical slip 24 -> 6 ms); tuned 207 notes, gently fixed 112, left 177; phrase guard put 19 stretches back; octave moves skipped (2 singers); 92% of the singing on the key; mastered to -12.1 LUFS (the beat was -8.9), limiter up to 2.6 dB; left channel evened (was 2.2 dB louder). Reported only: 24% of this beat's energy is under 60 Hz ("can boom in a car and eat headroom on a big system").
+- Not built yet: the clarity work (tone guard brighter than the beat, harmonic lift at 1-4 kHz, small-speaker check, two-band beat dip); the low-end report is not acted on.
+
+## v2.45.2 (doubles are ambience, not a second singer; per-lane "Doubles" menu)
+
+- **Reported:** a backing voice Voxloop added was too obvious; the doubles should only be ambience.
+- **What Autopilot had put on both vocals of "Heaven Baby":** "Doubles in the big section" (a copy of the lead), "Echo on the last word", and the "Resonance (shimmer)" layer (a ghost harmony an octave/third/fifth up, a second double and an echo).
+- **Measured at plugin level (the Doubler on 30 s of the vocal; added copy re the lead):** it does exactly what its setting says. The old plan set the copy at -12 to -5 dB (usually -8; -5 on a busy beat), 14-24 ms behind, bright and 85% wide: loud enough to be heard as a second singer. The shimmer layer's double, echo and ghost sat at -14, -18 and -19 dB under the voice.
+- **Changes (`fxbrain.js flavourZones`):** doubles are -24 to -17 dB (about -19 typical), 20-30 ms behind, 70% wide, 4 cents of drift, high cut at 6.5 kHz, i.e. thickness you feel; the shimmer's three layers sit 5 dB deeper. New lane menu "Doubles" on lead lanes: Auto (ambient) / Off / Subtle (about -25 dB, shimmer 9 dB deeper) / Full (the old, obvious doubles). Changing it re-does just that lane (`VLStudioAutopilot.retuneLane`; a clip with hand-fixed notes is left alone). Off removes the doubles and the shimmer (the echo on the last word is a separate extra and stays).
+- Caution on the numbers: comparing a whole lane produced with and without doubles gave misleading values (-9 dB for every setting) because the Doubler's centre path is panned (-3 dB per channel) and the two runs are not sample-aligned; the plugin-level measurement above is the reliable one.
+- Verified in the browser: Off removes "Doubles in the big section" and "Resonance (shimmer)" from the lane's log; Auto / Subtle / Full keep them at different levels. Real song re-run: Studio 103 s, Pipeline 135 s, mastered to -12.1 LUFS.
+
+## v2.45.3 (a vocal that is already produced is left alone)
+
+- **Reported:** "Ayra Starr's vocals were already perfect, they came from the original song; the doubles were already there, and the ones Voxloop added on top made them very obvious." Lowering the added doubles (v2.45.2) did not solve it, because the real problem was treating a finished record's vocal like a raw recording.
+- **Measured on the two vocals ("Heaven Baby"), against the raw takes of the earlier song:** the Ayra Starr + ZAYN stem is wide in stereo (side/mid ratio 0.48; every raw recording was under 0.04, i.e. two copies of one channel) and its notes already sit on the semitone grid (75% within 12 cents of it; raw takes 28 to 37%, chance 24%). Jace's vocal: ratio 0.000, 36% on the grid.
+- **Detection (`fxbrain.js producedSigns`):** a take is "already produced" if it is wide (side/mid >= 0.15) or already pitch-corrected (>= 55% of at least 150 voiced frames on the grid).
+- **What happens to such a lane:** no tuning, no pitch editor, no doubles, harmony, echo or shimmer, no widening or room, no tone match; only its level in the mix is set (`decide()` returns an empty chain with a finding that says why; `zonesFor` adds no extras; the Tone Doctor skips it; the Pipeline unticks it in "Tune these takes", `autopilot.js`). 
+- **Lane menu "Source": Auto (detect) / Raw recording / Already produced** (all lanes except a harmony lane); changing it re-does just that lane. Tested in the browser: Ayra's lane with Auto = empty chain (left as is); the same lane set to Raw = the full treatment (tune, doubles, harmony, echo, shimmer, tone match) came back.
+- Real song re-run: recap says "1-Ayra-ZAYN-vocals is already produced, so left out of tuning"; Jace is processed as before; Studio 62 s, Pipeline 3 min; mastered to -12.2 LUFS.
+- Limits: the Pipeline's later stages (the whole-vocal tone balance, de-ess, glue compression, mastering) still see the produced vocal as part of the mix; a produced vocal sent as a mono file that was NOT tuned would read as raw (the menu fixes that by hand).
+
+## v2.46.0 (clarity on small speakers)
+
+- **Tone guard (`automix-vl.js`):** the floor for the voice's top end is now the beat's own top end plus 2 dB (was equal to it), and the lift may reach -12 dB (was -13), so the voice ends up slightly brighter than the beat instead of the same colour. The recap prints the numbers.
+- **Gentle harmonic lift (`fxplus.js harmonicLift`):** the voice's body (250-1100 Hz) is lightly saturated and only the new harmonics between 1.4 and 4.5 kHz are mixed back in, about 23 dB under the body, so a speaker that cannot play the low notes still hears the voice. Unit-tested: the body is unchanged (within 0.5 dB), harmonics appear where there were none, 27 dB under the body in the test, silence stays silent.
+- **Beat dip in two bands (`duckBeatMid` takes `maxDb`):** up to 3.6 dB around 3 kHz and up to 2.5 dB around 320 Hz, only while the voice sings (was one band, up to 1.7 dB around 2.5 kHz, effectively 75% of that); kick and sub untouched.
+- **Phone check before the final mix (`phoneView`, `clarityCheck`):** the voice and the beat are rendered separately at their mix levels, put through a phone view (mono, 300 Hz-8 kHz) and compared in 1-4 kHz while the voice sings. If the voice is under +8 dB (or +5 dB at its weakest) it gets up to +3 dB at 3 kHz and the beat up to -2.5 dB, and it is measured again; the recap says what it found. `tests/clarity.test.js`.
+- **Real songs:** "Heaven Baby" (dark beat): tone guard floor -24 dB, nothing added; lift added; dip 2.3 dB at 3 kHz and 1.5 dB at 320 Hz; phone check +13.6 dB (9.7 at its weakest): clear, unchanged; -12.2 LUFS. Earlier eleven-lane song: tone guard nothing added (floor -24 dB; the voice's top end -15.4 dB against the body); lift added; dip 3.0 / 2.0 dB; phone check +9.3 dB (7.1 weakest): clear; -14.9 LUFS.
+- **Honest limits:** both checks pass, so on these songs the changes that actually happened are the lift and the deeper dip. The beats are dark, so a floor tied to the beat's brightness never asks for more; a voice that is dull in absolute terms (about 4 dB under the style target on a simple 4-10 kHz vs 1-4 kHz measure) is not corrected by it. No listening has been done.
+- Fixed on the way: the lift block first ran before `Fx` existed (the Pipeline stopped with "Cannot access 'Fx' before initialization"); and the first version of the filter helpers passed their arguments in the wrong order (caught by the new tests).
+
+## v2.46.1 (doubles you cannot tell are there; a Clarity setting)
+
+- **Reported:** the double on Jace's part is still noticeable; a listener can tell it is doubled, and that is not meant to be.
+- **Cause found (besides the level):** the "big section" layers (doubles, shimmer, echo) were switched on and off with a 6 ms blend at the edges of a section (`bake()`'s click-guard crossfade), so they pop in at the chorus; and the doubles were 20-30 ms behind, the classic slap that is heard as a repeat.
+- **Changes:** those layers now fade in and out over up to 0.45 s (never more than a third of the section; `fxrack.js bake` takes `meta.fadeSec`); the doubles are 9-15 ms behind, 40% wide, 5 cents of drift, high cut at 5.5 kHz, and sit at -28 to -21 dB (about -24 typical; Subtle -33 to -27 dB). Measured in the browser on Jace's lane: some added layers now ramp over 355-445 ms at the edges of a section (the 0-10 ms ramps in the same readout are phrase starts).
+- **Clarity (Auto / More / Most), `lite.js`, next to Test length:** More/Most raise the tone guard's floor to the beat's top end +4/+6 dB, the harmonic lift to 20/28% mix, and add +1.5/+3 dB of presence at 3.2 kHz and +1.2/+2.4 dB of air at 9 kHz; the phone check then wants the voice 2/4 dB further over the beat. Verified: on "Heaven Baby" with More, the recap shows the presence/air lines and the phone check measures 13.9 dB (10.2 weakest) against 13.6 (9.8) on Auto.
+- Not verified by ear.
+
+## v2.47.0 (Projects home)
+
+- Opens on a Projects screen (the former Drafts) with Start new song, Make a beat and Finish a vocal; bottom tabs; "Projects" back button in the Studio (`js/home.js`, `css/home.css`).
+- The Studio song is saved as a project before you leave it, start a new one or open another (`drafts.js keep, newSong`).
+- Phone Studio top row scrolls sideways instead of squeezing its menus.
+
+## v2.48.0 (Home; Studio on a phone)
+
+- Opens on a Home screen; playhead holds at 35% while the song scrolls; taller lanes; lane menus only on the selected lane; bigger record button.
+
+## v2.49.0
+
+- Lanes have Mute, Solo (listening only) and a volume slider (-18 to +9 dB, also applied to exports).
+- Logo colours; unusable edit tools are hidden.
+
+## v2.50.0
+
+- Tapping a project opens its page (rename, open, download mix or mastered, delete).
+- Auto FX panel in the Studio: on/off, chosen lanes, Full or Mix only, Master only.
+
+## v2.51.0
+
+- Laptop layout fixes for the Studio.
+- Voice brightness target (`js/brightness.js`): More / Most lift a dull voice toward a floor (3 / 5 dB cap). Numbers not yet tuned by ear.
+
+## v2.52.0
+
+- Clarity Auto now lifts a clearly dull voice by itself (at most 3 dB).
+
+## v2.53.0
+
+- Brightness is now read from the spectrum (the old filters let mids leak into the top reading). Floors: Auto -15, More -13, Most -10 dB; not tuned by ear.
+
+## v2.54.0
+
+- Already-mixed vocals skip vocal processing (sent with the instrumental).
+- Pipeline double is quieter, and skipped when Studio Autopilot added doubles.
+
+## v2.55.0
+
+- Low-mid trim (up to 3 dB at 350 Hz), from a comparison with Zayn singing the same lines.
+
+## v2.56.0
+
+- Pipeline double is darker (low-pass 5 kHz), after measuring Zayn’s wide layers.
+
+## v2.57.0
+
+- Low-mid trim goes further (up to 6 dB).
+
+## v2.58.0
+
+- Lead vocal sits level with the beat (from Zayn’s stem); a finished vocal beside the beat no longer pushes it up.
+
+## v2.59.0
+
+- Studio’s Auto double is about 6 dB quieter.
+
+## v2.60.0
+
+- Charcoal surfaces with teal, amber and coral beside the purple.
+
+## v2.61.0
+
+- Flatter styling; top navigation on laptop Home; Pipeline upload screen tidied.
+
+## v2.62.0
+
+- "What should Voxloop do?" on the Pipeline upload screen (Full, Mix only, Master only). The extra upload in Auto FX is gone.
+
+## v2.63.0
+
+- Master only sets the vocal level with the beat first (at most 9 dB change).
+
+## v2.64.0
+
+- Laptop screens use the full window width.
+
+## v2.65.0
+
+- Laptop layout: left sidebar, contained content width, two-column Home.
+
+## v2.66.0
+
+- Sidebar logo, styled Melody button, two-column Settings, project page alignment.
+
+## v2.67.0
+
+- Autopilot question screens are centred on laptop.
+
+## v2.68.0
+
+- Master only: "Keep my levels exactly" (no compression) and "Remove background noise".
+
+## v2.69.0
+
+- Master only: separate switches for Balance (off by default) and Compression and loudness (on by default).
+
+## v2.70.0
+
+- Auto no longer adds doubled copies (Studio or Pipeline); it adds a short dark ambience modelled on a reference vocal.
+
+## v2.71.0
+
+- One space only behind the voice (quieter ambience; no extra reverb, echo or room). Lead 1.5 dB lower.
+
+## v2.72.0
+
+- Studio Auto no longer tunes or adds reverb; Pipeline does each once.
+
+## v2.73.0
+
+- Autopilot no longer turns timing correction on by itself.
+
+## v2.74.0
+
+- Sending to Pipeline no longer processes takes in Studio first.
+
+## v2.75.0
+
+- Send to Pipeline uses the take from before Auto FX (`js/dry.js`, `tests/dry.test.js`); hand effects stay.
+
+## v2.76.0
+
+- Extras (Studio): echo on line endings and soft harmony on their own layer (off by default); level matching between voices.
+
+## v2.77.0
+
+- Finish page: "Hear it before Voxloop" (matched loudness) and "What sounds wrong?" buttons.
+
+## v2.78.0
+
+- Held notes still off after tuning are moved onto the key (`js/held.js`). Master only: move the vocal earlier or later.
+
+## v2.79.0
+
+- Studio lanes show only the name; double-tap for controls and audio download. Recording hides the toolbars.
+
+## v2.80.0
+
+- Lane settings are a pop-up with rename; Undo/Redo beside Play; "Edit in Studio" on the finish page.
+
+## v2.81.0
+
+- Playhead stays in the centre, lanes move; lane names collapse; bottom slider removed; timing test before the first recording.
+
+## v2.82.0
+
+- Studio decluttered: one action row with More; edit tools only for a picked clip.

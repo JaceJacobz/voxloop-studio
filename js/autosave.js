@@ -59,7 +59,7 @@
                 for (let ci = 0; ci < l.clips.length; ci++) {
                     const c = l.clips[ci], live = liveLane && liveLane.clips[ci], orig = live && live.original && live.original.buffer;
                     // v2.43.0: the take as it was recorded travels with the autosave, so "Undo" on a produced take still works after "Bring it back"
-                    lane.clips.push(Object.assign({}, c, { buffer: await putAsset(c.buffer), origBuffer: orig && orig !== live.buffer ? await putAsset(orig) : undefined, origDuration: orig && orig !== live.buffer ? live.original.duration : undefined }));
+                    lane.clips.push(Object.assign({}, c, { buffer: await putAsset(c.buffer), dry: c.dry ? await putAsset(c.dry) : undefined, origBuffer: orig && orig !== live.buffer ? await putAsset(orig) : undefined, origDuration: orig && orig !== live.buffer ? live.original.duration : undefined }));
                 }
                 struct.lanes.push(lane);
             }
@@ -68,7 +68,7 @@
             await D().put(KEY, struct);
             lastSig = signature();
             // remove audio that nothing uses any more
-            const used = new Set(); if (struct.beat) used.add(struct.beat.buffer); struct.lanes.forEach((l) => l.clips.forEach((c) => { used.add(c.buffer); if (c.origBuffer) used.add(c.origBuffer); })); if (struct.melody) used.add(struct.melody.buffer);
+            const used = new Set(); if (struct.beat) used.add(struct.beat.buffer); struct.lanes.forEach((l) => l.clips.forEach((c) => { used.add(c.buffer); if (c.dry) used.add(c.dry); if (c.origBuffer) used.add(c.origBuffer); })); if (struct.melody) used.add(struct.melody.buffer);
             for (const k of await D().keys()) if (typeof k === "string" && k.startsWith(ASSET) && !used.has(k.slice(ASSET.length))) { await D().del(k); known.delete(k.slice(ASSET.length)); }
             pulse();
             if (!persistAsked && navigator.storage && navigator.storage.persist) { persistAsked = true; navigator.storage.persist().catch(() => {}); }   // asks the browser not to clear it when space is low
@@ -134,7 +134,7 @@
             let k = 0; const total = struct.lanes.reduce((n, l) => n + l.clips.length, 0) || 1;
             for (const l of struct.lanes) {
                 const lane = Object.assign({}, l, { clips: [] });
-                for (const c of l.clips) { lane.clips.push(Object.assign({}, c, { buffer: await un(c.buffer), origBuffer: c.origBuffer ? await un(c.origBuffer) : undefined })); if (prog) prog.set(0.15 + 0.75 * (++k / total)); }
+                for (const c of l.clips) { lane.clips.push(Object.assign({}, c, { buffer: await un(c.buffer), dry: c.dry ? await un(c.dry) : undefined, origBuffer: c.origBuffer ? await un(c.origBuffer) : undefined })); if (prog) prog.set(0.15 + 0.75 * (++k / total)); }
                 snap.lanes.push(lane);
             }
             if (struct.melody) snap.melody = Object.assign({}, struct.melody, { buffer: await un(struct.melody.buffer) });
