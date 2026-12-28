@@ -219,3 +219,16 @@ body #studio-editbar.has-sel{position:fixed!important;left:8px;right:8px;bottom:
 body #studio-editbar .eb-btn:not([data-act="fx"],[data-act="split"],[data-act="copy"],[data-act="cut"],[data-act="del"],.eb-more),body #studio-editbar .eb-sep{display:none!important}
 .more-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.lane-pop h3{margin:0 0 12px}.lane-pop button:disabled{opacity:.4}
 @media (min-width:1000px){.studio-mini button{flex:0 0 auto;padding:0 22px}body #studio-editbar.has-sel{left:calc(216px + 24px);right:24px;max-width:640px;margin:0 auto}}
+/* v2.83.0 each kind of track has its own icon */
+body.head-mini .studio-lane-beat>.studio-lane-head::after{content:"🥁"}
+body.head-mini .studio-lane-melody>.studio-lane-head::after{content:"🎹"}
+body.head-mini .studio-lane:is([data-type="double"],[data-type="harmony"],[data-type="adlib"],[data-type="backing"])>.studio-lane-head::after{content:"👥"}
+body.head-mini .studio-lane[data-type="other"]>.studio-lane-head::after{content:"🎵"}
+#vl-busy{position:fixed;left:12px;right:12px;top:40%;z-index:1180;display:flex;gap:14px;align-items:center;max-width:420px;margin:0 auto;padding:16px;border-radius:14px;background:#1b1d22;border:1px solid #5b2ee6;color:#f4f2fa;font-weight:600}
+#vl-busy i{width:28px;height:28px;flex:0 0 28px;border-radius:50%;border:4px solid #353a45;border-top-color:#2fcfb2;animation:vlspin .8s linear infinite;will-change:transform}
+@keyframes vlspin{to{transform:rotate(360deg)}}
+/* v2.84.0 every take has a clear edge: rounded, a darker shade of its own colour; white when picked */
+body .studio-clip{border-radius:10px!important;border:2px solid transparent!important;box-shadow:inset 0 0 0 2px rgba(0,0,0,.55)!important;box-sizing:border-box;overflow:hidden}
+body .studio-clip:has(.fx-sel-box){border-color:#fff!important}
+body .studio-clip.is-retake::after{content:"↻ Redone";position:absolute;right:4px;bottom:4px;font:700 10px/1 sans-serif;color:#111;background:#ffd166;border-radius:6px;padding:3px 6px;pointer-events:none}
+body .studio-clip.is-retake::after{white-space:nowrap;max-width:calc(100% - 8px);overflow:hidden;box-sizing:border-box;padding:3px 4px}

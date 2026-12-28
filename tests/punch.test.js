@@ -1,0 +1,13 @@
+"use strict";
+require("../js/punch.js");
+const P = globalThis.VLPunch; let bad = 0;
+const check = (n, ok) => { if (!ok) bad++; console.log((ok ? "PASS " : "FAIL ") + n); };
+const make = (chs, sr) => ({ numberOfChannels: chs.length, sampleRate: sr, length: chs[0].length, duration: chs[0].length / sr, getChannelData: (c) => chs[c] });
+const clip = (id, start, sec) => ({ id, start, duration: sec, buffer: make([new Float32Array(sec * 1000).fill(0.5)], 1000) });
+let out = P.replace([clip("a", 0, 10)], clip("b", 4, 2), make);
+check("the middle is replaced, both sides stay", out.map((c) => c.id + ":" + c.start + "+" + c.duration).join() === "a:0+4,b:4+2,ar:6+4");
+check("the new take is marked as redone", out[1].retake === true);
+check("a take fully sung over is gone", P.replace([clip("a", 4, 2)], clip("b", 3, 5), make).length === 1);
+out = P.replace([clip("a", 0, 3)], clip("b", 5, 2), make);
+check("a take elsewhere is untouched and nothing is marked", out.length === 2 && !out[1].retake);
+process.exit(bad ? 1 : 0);

@@ -22,8 +22,8 @@
   const KEY = "vl-latency";
   const CHIRP = { f0: 1800, f1: 5200, dur: 0.02 };
   const LIMITS = {
-    listen: { count: 8, skip: 0, gaps: [0.6, 0.75, 0.55, 0.9, 0.65, 0.8, 0.6], lead: 0.8, minHits: 5, maxSpread: 0.008, band: 0.025, window: [-0.05, 0.55] },   // uneven gaps: a delay longer than a gap cannot pass for a short one
-    clap: { count: 10, skip: 2, gaps: [0.7], lead: 0.6, minHits: 5, maxSpread: 0.035, band: 0.07, window: [-0.10, 0.50] }
+    listen: { count: 8, skip: 0, gaps: [0.6, 0.75, 0.55, 0.9, 0.65, 0.8, 0.6], lead: 0.8, minHits: 5, maxSpread: 0.012, band: 0.03, window: [-0.05, 0.55] },   // uneven gaps: a delay longer than a gap cannot pass for a short one
+    clap: { count: 10, skip: 2, gaps: [0.7], lead: 0.6, minHits: 6, maxSpread: 0.03, band: 0.06, window: [-0.10, 0.50] }
   };
   const WIRELESS_GUESS = 0.17;
 
@@ -226,10 +226,11 @@
       box.appendChild(el("p", "settings-now lat-now", describe()));
       const row = el("div", "lat-actions");
       const mk = (cls, label, kind) => { const b = el("button", cls, label); b.type = "button"; b.dataset.kind = kind; b.addEventListener("click", () => start(kind)); row.appendChild(b); };
-      mk("primary-button", "Earbuds: clap along", "clap");
+      mk("primary-button", "Wired: earpiece on mic (most exact)", "listen");
+        mk("secondary-button", "Bluetooth: clap along", "clap");
       mk("secondary-button", "Speaker: listen test", "listen");
       box.appendChild(row);
-      box.appendChild(el("p", "settings-note", "Earbuds (wired or Bluetooth): put them in, then clap or say “ta” on each of 10 clicks. Phone speaker: take earbuds out, put the phone on a table and stay quiet while it plays 8 beeps and listens for them."));
+      box.appendChild(el("p", "settings-note", "Wired earpiece: keep it plugged in, HOLD one earbud against the mic you record with (the small one on the cable, or the phone’s), turn the volume up and stay quiet for 8 beeps. Bluetooth: clap or say “ta” on each click. Phone speaker: take earbuds out, put the phone on a table and stay quiet while it plays 8 beeps and listens for them."));
       if (current()) { const f = el("button", "lat-forget", "Forget my measurement"); f.type = "button"; f.addEventListener("click", () => { clear(); view = { mode: "idle", text: "", result: null }; draw(); }); box.appendChild(f); }
     };
     const start = async (kind) => {

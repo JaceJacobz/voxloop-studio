@@ -689,6 +689,7 @@
             const row = document.createElement("div");
             row.className = "studio-lane" + (lane.armed ? " is-armed" : "") + (lane.id === activeLaneId ? " is-active" : "");
             row.dataset.laneId = lane.id;
+            row.dataset.type = lane.type;
             const level = SL.normalizeMode(lane.mixLevel || defaultMixLevel(lane.type));
             let levelOpts = "";
             for (const key of Object.keys(MIX_LEVELS)) {
@@ -790,7 +791,7 @@
             if (rowsN > 1) track.style.minHeight = (40 * rowsN + 16) + "px";
             lane.clips.forEach((c) => {
                 const el = document.createElement("div");
-                el.className = "studio-clip";
+                el.className = "studio-clip" + (c.retake ? " is-retake" : "");
                 if (rowsN > 1) { const r = Math.min(rowsN - 1, rowOf.get(c) || 0), hh = 40; el.style.top = (8 + r * hh) + "px"; el.style.bottom = "auto"; el.style.height = (hh - 4) + "px"; el.classList.add("is-layered"); }
                 el.style.left = c.start * pxPerSec() + "px";
                 el.style.width = Math.max(4, c.duration * pxPerSec()) + "px";
@@ -1527,7 +1528,8 @@
             start: songStart,
             duration
         };
-        lane.clips.push(newClip);
+        // v2.84.0: recording over a part replaces just that part (Undo brings it back)
+        lane.clips = window.VLPunch ? window.VLPunch.replace(lane.clips, newClip, (chs, sr) => { const b = ctx.createBuffer(chs.length, chs[0].length, sr); chs.forEach((c, i) => b.copyToChannel(c, i)); return b; }) : lane.clips.concat([newClip]);
         window.dispatchEvent(new CustomEvent("vl-take-saved", { detail: { clipId: newClip.id } }));
         // Take check: measure the raw recording (before any lift or cleaning) and tell the singer what limits it
         const rawForCheck = samples, rawRate = result.sampleRate, micLabel = recMic && recMic.label, micProc = !!(recMic && recMic.processing);

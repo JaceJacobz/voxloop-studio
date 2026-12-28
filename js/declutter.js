@@ -12,7 +12,8 @@
             if (el.tagName === "SELECT") {
                 const l = mk("label", "", (el.previousElementSibling && el.previousElementSibling.textContent.trim().slice(0, 20)) || (el.previousSibling && el.previousSibling.textContent.trim().slice(0, 20)) || el.getAttribute("aria-label") || "New lane type"), c = el.cloneNode(true);
                 c.removeAttribute("id"); c.value = el.value; c.onchange = () => { el.value = c.value; el.dispatchEvent(new Event("change", { bubbles: true })); }; l.append(c); box.append(l);
-            } else { const b = mk("button", "", label(el)); b.type = "button"; b.disabled = el.disabled; b.onclick = () => { close(); el.click(); }; grid.append(b); }
+            } else { const b = mk("button", "", label(el)); b.type = "button"; b.disabled = el.disabled; const stays = /^(earlier|later|step)$/.test(el.dataset.act || "");        // nudging is done in several taps
+                b.onclick = () => { if (!stays) close(); el.click(); if (stays) setTimeout(() => grid.querySelectorAll("button").forEach((x, i) => { const o = items.filter((q) => q.tagName !== "SELECT")[i]; x.textContent = label(o); x.disabled = o.disabled; }), 60); }; grid.append(b); }
         });
         const done = mk("button", "lane-pop-done", "Done"); done.type = "button"; done.onclick = close;
         box.append(grid, done); back.append(box); back.onclick = (e) => { if (e.target === back) close(); }; document.body.append(back);
@@ -50,3 +51,10 @@
         run();
     });
 })();
+// v2.83.0: a moving sign while the beat is being listened to (the animation keeps turning even when the phone is busy)
+window.addEventListener("vl-beat-info", (e) => {
+    let el = document.getElementById("vl-busy");
+    if (e.detail && e.detail.state === "listening") {
+        if (!el) { el = document.createElement("div"); el.id = "vl-busy"; el.setAttribute("role", "status"); el.innerHTML = "<i></i><span>Listening to your beat… the screen may pause for a moment.</span>"; document.body.append(el); }
+    } else if (el) el.remove();
+});

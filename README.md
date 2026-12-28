@@ -2264,3 +2264,11 @@ Before and after clips of his cover (level-matched, left channel only) are in `a
 ## v2.82.0
 
 - Studio decluttered: one action row with More; edit tools only for a picked clip.
+
+## v2.83.0
+
+- Icons per track type; nudge sheet stays open; "Listening" sign; wired latency test with the earpiece on the mic; stricter clap test.
+
+## v2.84.0
+
+- Recording over a part replaces only that part; clips have clear rounded edges and a "Redone" tag.
