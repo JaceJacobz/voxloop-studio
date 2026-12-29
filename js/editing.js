@@ -152,11 +152,11 @@
         checkpoint();
         const buf = slice(clipboard.buffer, 0, clipboard.buffer.duration);
         const clip = makeClip(buf, clipboard.name, start, clipboard.from);
-        lane.clips.push(clip);
+        lane.clips = window.VLPunch ? window.VLPunch.replace(lane.clips, clip, (chs, sr) => { const b = api().ensureCtx().createBuffer(chs.length, chs[0].length, sr); chs.forEach((c, i) => b.copyToChannel(c, i)); return b; }) : lane.clips.concat([clip]);          // v2.85.0: pasting replaces what it lands on
         if (api().setActiveLane) api().setActiveLane(lane.id);
         redraw();
         const over = lane.clips.some((c) => c !== clip && c.start < start + clip.duration - 0.01 && c.start + c.duration > start + 0.01);
-        status("Pasted on " + lane.name + " at " + fmt(start) + (over ? " (layered with what is already there)" : ""));
+        status("Pasted on " + lane.name + " at " + fmt(start) + (over ? " (replaced what was there)" : ""));
     }
 
     // ------------------------------------------------------------------ moving a clip
@@ -397,7 +397,24 @@
     }
 
     window.addEventListener("vl-beat-info", paintChip);
-    window.VLEdit = { checkpoint, undo, redo, split, splitAt, copy, cut, paste, del, paintAware, moveClip, nudge, snapOn: () => snapOn, setSnap, get clipboard() { return clipboard; } };
+    // v2.85.0 drag a picked clip's edge. `dl` / `dr` are seconds moved; what was trimmed off can be dragged back until the app closes
+    const whole = new WeakMap();
+    function trim(laneId, clipId, dl, dr) {
+        const f = find(laneId, clipId); if (!f) return;
+        const lane = f.lane, clip = f.clip, src = whole.get(clip.buffer) || { buffer: clip.buffer, from: 0 };
+        const from = Math.max(0, src.from + dl), to = Math.min(src.buffer.duration, src.from + clip.duration + dr);
+        if (to - from < 0.1) return;
+        checkpoint();
+        const buf = slice(src.buffer, from, to); whole.set(buf, { buffer: src.buffer, from });
+        const made = Object.assign({}, clip, { buffer: buf, duration: buf.duration, start: Math.max(0, clip.start + (from - src.from)) });
+        ["original", "dry", "dryLog", "blob", "file"].forEach((k) => delete made[k]);
+        lane.clips[lane.clips.indexOf(clip)] = made; clearSel(); redraw();
+    }
+    function shift(laneId, clipId, sec) {
+        const f = find(laneId, clipId); if (!f) return;
+        checkpoint(); f.lane.clips[f.lane.clips.indexOf(f.clip)] = Object.assign({}, f.clip, { start: Math.max(0, f.clip.start + sec) }); clearSel(); redraw();
+    }
+    window.VLEdit = { shift, trim, checkpoint, undo, redo, split, splitAt, copy, cut, paste, del, paintAware, moveClip, nudge, snapOn: () => snapOn, setSnap, get clipboard() { return clipboard; } };
 
     function init() {
         buildBar(); buildChip(); bindZoomGestures();

@@ -208,7 +208,7 @@ body.head-mini .studio-lane-head>*:not(.lane-color){visibility:hidden}
 body.head-mini .studio-lane-head::after{content:"🎙";position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:18px}
 body .tr-scrub-wrap{display:none!important}
 body .studio-lane>.studio-lane-head,body .studio-ruler-head{position:sticky!important;left:0;z-index:8;flex:0 0 var(--lane-head)!important;background:#15171b}body.head-mini .studio-ruler-head{font-size:0}body.head-mini .studio-ruler-head::after{content:none}
-body .studio-lane,body .studio-ruler-row,body :has(>.studio-ruler-head){width:max-content!important;min-width:100%}
+body .studio-lane{width:max-content!important;min-width:100%}body .studio-ruler-row{width:100%!important}body .studio-ruler-scroll{min-width:0!important;flex:1 1 0!important;overflow:hidden!important}
 /* v2.82.0 declutter */
 body .studio-toolbar,body .tr-opts #tr-phone,body #tr-phone,body #tr-settings{display:none!important}
 .studio-mini{display:flex;gap:8px;padding:8px 10px;border-bottom:1px solid #2b2f37}
@@ -216,7 +216,7 @@ body .studio-toolbar,body .tr-opts #tr-phone,body #tr-phone,body #tr-settings{di
 .studio-mini .mini-send{background:#5b2ee6;border:0}.studio-mini.has-beat .mini-beat{display:none}
 body #studio-editbar:not(.has-sel){display:none!important}
 body #studio-editbar.has-sel{position:fixed!important;left:8px;right:8px;bottom:88px;z-index:60;display:flex!important;justify-content:space-around;background:#1b1d22;border:1px solid #353a45;border-radius:12px;box-shadow:0 8px 24px #000a;padding:4px}
-body #studio-editbar .eb-btn:not([data-act="fx"],[data-act="split"],[data-act="copy"],[data-act="cut"],[data-act="del"],.eb-more),body #studio-editbar .eb-sep{display:none!important}
+body #studio-editbar .eb-btn:not([data-act="fx"],[data-act="split"],[data-act="copy"],[data-act="cut"],[data-act="del"],.eb-more,.eb-line),body #studio-editbar .eb-sep{display:none!important}
 .more-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.lane-pop h3{margin:0 0 12px}.lane-pop button:disabled{opacity:.4}
 @media (min-width:1000px){.studio-mini button{flex:0 0 auto;padding:0 22px}body #studio-editbar.has-sel{left:calc(216px + 24px);right:24px;max-width:640px;margin:0 auto}}
 /* v2.83.0 each kind of track has its own icon */
@@ -232,3 +232,17 @@ body .studio-clip{border-radius:10px!important;border:2px solid transparent!impo
 body .studio-clip:has(.fx-sel-box){border-color:#fff!important}
 body .studio-clip.is-retake::after{content:"↻ Redone";position:absolute;right:4px;bottom:4px;font:700 10px/1 sans-serif;color:#111;background:#ffd166;border-radius:6px;padding:3px 6px;pointer-events:none}
 body .studio-clip.is-retake::after{white-space:nowrap;max-width:calc(100% - 8px);overflow:hidden;box-sizing:border-box;padding:3px 4px}
+.trim-grip{position:absolute;top:0;bottom:0;width:18px;background:#fff;cursor:ew-resize;touch-action:none;z-index:6}
+.trim-grip::after{content:"";position:absolute;left:8px;top:30%;bottom:30%;width:2px;background:#333}.trim-l{left:0;border-radius:8px 0 0 8px}.trim-r{right:0;border-radius:0 8px 8px 0}
+body .trim-grip{top:52%;z-index:30}body .trim-grip::after{top:22%;bottom:22%}
+body .studio-clip .trim-grip{pointer-events:auto!important;z-index:40!important}
+body .studio-clip .trim-grip{position:absolute!important;display:block!important;width:18px!important;max-width:none!important;margin:0!important;padding:0!important;transform:none!important}body .studio-clip .trim-l{left:0!important;right:auto!important}body .studio-clip .trim-r{right:0!important;left:auto!important}
+/* v2.87.0 silent tracks, solo chip, line-up, master result */
+body .studio-lane.is-silent .studio-clip{opacity:.28;filter:grayscale(1)}
+body .studio-lane.is-silent>.studio-lane-head{background-image:linear-gradient(#0000,#0000);color:#777}
+body .studio-lane.is-silent>.studio-lane-head::after,body.head-mini .studio-lane.is-silent>.studio-lane-head::after{content:"🔇"!important;visibility:visible;position:absolute;left:12px;bottom:6px;top:auto;transform:none;font-size:15px}
+#vl-solo{margin:6px 10px;min-height:36px;border:0;border-radius:8px;background:#f2b94b;color:#1a1205;font:600 13px inherit;font-family:inherit}
+.lineup-read{font-weight:700;text-align:center}
+#vl-result{margin-top:14px;padding:12px;border:1px solid #2fcfb2;border-radius:10px}#vl-result audio{width:100%}
+#vl-result .vl-save{display:block;text-align:center;margin-top:10px;padding:12px;border-radius:8px;background:#5b2ee6;color:#fff;font-weight:700;text-decoration:none}
+#upload-section.vl-masteronly .upload-grid + button ~ :not(#vl-result){display:none!important}

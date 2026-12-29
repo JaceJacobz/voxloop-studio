@@ -2272,3 +2272,15 @@ Before and after clips of his cover (level-matched, left channel only) are in `a
 ## v2.84.0
 
 - Recording over a part replaces only that part; clips have clear rounded edges and a "Redone" tag.
+
+## v2.85.0
+
+- Drag clip edges; choose tracks for several imported files; paste replaces instead of stacking.
+
+## v2.86.0
+
+- Overlapping voices are tuned one at a time before combining; Pipeline does not retune them.
+
+## v2.87.0
+
+- Solo silences the beat (not while recording); silent tracks are marked; ruler moves with the lanes; "Line up" for takes; Master only leaves a Save button.

@@ -1065,8 +1065,15 @@
         const vis = Math.max(46, half - host.scrollLeft);
         document.body.style.setProperty("--head-vis", vis + "px"); document.body.classList.toggle("head-mini", vis < 90);
     }
+    let settle = 0;
     function onTimelineScroll() {
         const host = els.lanes; headWidth(host, Math.round(host.clientWidth / 2));
+        if (els.rulerScroll && els.rulerScroll.scrollLeft !== host.scrollLeft) els.rulerScroll.scrollLeft = host.scrollLeft;      // the numbers move with the lanes
+        clearTimeout(settle); settle = setTimeout(() => {             // after a fast swipe, put the line and the lanes back in step
+            if (isPlaying || isRecording || !els.trScrub) return;
+            els.trScrub.max = Math.max(Number(els.trScrub.max) || 1, Math.floor(host.scrollLeft / pxPerSec() * 1000)); els.trScrub.value = Math.floor(host.scrollLeft / pxPerSec() * 1000);
+            els.trScrub.dispatchEvent(new Event("input"));
+        }, 180);
         if (Math.abs(host.scrollLeft - autoLeft) < 2 || isRecording) return;      // our own scrolling
         lastUserScroll = Date.now();
         playhead = host.scrollLeft / pxPerSec();
@@ -1131,7 +1138,8 @@
         const startAt = ctx.currentTime + (delaySec > 0 ? delaySec : 0);      // a delay lets a count-in play first
         const g = gainValue == null ? 1 : gainValue;
 
-        if (beat.buffer && offset < beat.buffer.duration) {
+        const solo = !isRecording && !recStarting && lanes.some((l) => l.solo);          // solo means only that voice
+        if (!solo && beat.buffer && offset < beat.buffer.duration) {
             const src = ctx.createBufferSource();
             src.buffer = beat.buffer;
             const gain = ctx.createGain();
@@ -1141,7 +1149,7 @@
             src.start(startAt, offset);
             activeSources.push(src);
         }
-        if (melody && melody.on && melody.buffer && offset < melody.buffer.duration) {
+        if (!solo && melody && melody.on && melody.buffer && offset < melody.buffer.duration) {
             const ms = ctx.createBufferSource();
             ms.buffer = melody.buffer;
             const mg = ctx.createGain();
@@ -1928,6 +1936,16 @@
         items.forEach((it) => { dur = Math.max(dur, it.clip.start + it.buf.duration); });
         const length = Math.max(1, Math.ceil(dur * sr));
         items.forEach((it) => { if (window.VLDry && it.clip && it.buf === it.clip.buffer) it.buf = window.VLDry.pick(it.clip); });
+        // v2.86.0: overlapping voices are tuned one by one here, and Pipeline is told not to tune them again
+        window.VLPreTuned = false;
+        if (!items.every((it) => isFinishedVocal(it.lane))) {          // finished vocals are never retuned
+            try {
+                const n = window.VLPreTune ? await window.VLPreTune.tune(items, window.VLPreTune.keyFrom(beat.info && beat.info.key, beat.keyLabel), beat.bpm,
+                    (chs, sr) => { const b = ensureCtx().createBuffer(chs.length, chs[0].length, sr); chs.forEach((c, i) => b.copyToChannel(c, i)); return b; },
+                    (i, of) => status("Tuning voice " + i + " of " + of + " on its own…")) : 0;
+                window.VLPreTuned = n > 0;
+            } catch (err) { console.warn("Separate tuning failed", err); status("The voices could not be tuned one by one, so they will be tuned together."); }
+        }
         if (window.VLExtras && window.VLExtras.get().match && items.length > 1) {          // other voices are turned toward the first main voice
             const lead = items.find((it) => it.lane.type === "main" && !it.harm);
             if (lead) items.forEach((it) => { if (it.lane !== lead.lane && it.lane.type === "main" && !it.harm) it.gLin *= window.VLExtras.matchGain(lead.buf.getChannelData(0), it.buf.getChannelData(0)); });

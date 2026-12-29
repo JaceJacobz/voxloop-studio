@@ -440,6 +440,7 @@
         stepBar("tune");
         const S = window.VLState, AD = window.AutoDecide;
         S.autopilotTuneCap = null; S.autopilotKeyOnly = false; S.autopilotExact = false; S.autopilotDelivery = A.prof.delivery;
+        if (window.VLPreTuned && A.stepAuto.tune) { S.tunedVocal = null; A.skippedTune = true; note("tune", "Each voice was already tuned on its own, so they are not tuned again."); return; }
         const stT = $("tune-status"), beforeT = stT.textContent;
         if (!A.stepAuto.tune) await manualGate("tune");
         const ranT = !A.stepAuto.tune && stT.textContent !== beforeT && /done|Tuned|corrected/i.test(stT.textContent) && !$("tune-run-button").disabled && !!S.tunedVocal;

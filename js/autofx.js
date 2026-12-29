@@ -8,6 +8,16 @@
         p.innerHTML = '<button type="button" class="vl-x">‹ Back</button>' + html;
         $(".vl-x", p).onclick = () => p.remove(); document.body.append(p); return p;
     }
+    // v2.87.0: after mastering, leave a player and a button on screen, so the file is never lost to a blocked automatic download
+    function offer(after, channels, sr, name) {
+        const buf = new AudioBuffer({ numberOfChannels: channels.length, length: channels[0].length, sampleRate: sr }); channels.forEach((c, i) => buf.copyToChannel(c, i));
+        const out = api().audioBufferToWav(buf), url = URL.createObjectURL(out instanceof Blob ? out : new Blob([out], { type: "audio/wav" }));
+        let box = document.getElementById("vl-result"); if (box) box.remove();
+        box = document.createElement("div"); box.id = "vl-result";
+        box.innerHTML = '<p>Your master is ready.</p><audio controls></audio><a class="vl-save">Save the file</a>';
+        box.querySelector("audio").src = url; const a = box.querySelector("a"); a.href = url; a.download = name.replace(/[\\/:*?"<>|]+/g, " ") + ".wav";
+        after.after(box); box.scrollIntoView({ block: "center" }); a.click();
+    }
     function download(channels, sr, name) {
         const buf = new AudioBuffer({ numberOfChannels: channels.length, length: channels[0].length, sampleRate: sr });
         channels.forEach((c, i) => buf.copyToChannel(c, i));
@@ -94,7 +104,7 @@
                 bufs.forEach((b, i) => { const n = o.createBufferSource(), g = o.createGain(); n.buffer = b; g.gain.value = i ? 1 : k; n.connect(g); g.connect(o.destination); const move = i ? 0 : Number($('[data-o="nudge"]', box).value) / 1000; if (move < 0) n.start(0, -move); else n.start(move); });
                 const r = await o.startRendering();
                 const mix = [r.getChannelData(0), r.getChannelData(1)];
-                download(loud ? master(mix, sr) : window.VLStudio.master(mix, sr, { targetLufs: -12, glue: false, tidyLowEnd: false, maxLimiterDb: 2 }).channels, sr, files[0].name.replace(/\.[^.]+$/, "") + " (mastered)");
+                offer(go, loud ? master(mix, sr) : window.VLStudio.master(mix, sr, { targetLufs: -12, glue: false, tidyLowEnd: false, maxLimiterDb: 2 }).channels, sr, files[0].name.replace(/\.[^.]+$/, "") + " (mastered)");
             } catch (e) { console.warn(e); toast("Could not master those files."); } finally { go.disabled = false; }
         };
     }
