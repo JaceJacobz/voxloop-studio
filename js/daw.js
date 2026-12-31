@@ -2221,28 +2221,19 @@
             updatePlayheadUi();
             if (els.trScrub) els.trScrub.value = Math.floor(playhead * 1000);
         };
+        // v2.90.0: the line stays in the middle. A swipe on the numbers moves the lanes under it, never the line
+        let grab = null;
+        ruler.style.touchAction = "none";
         ruler.addEventListener("pointerdown", (e) => {
-            if (isRecording || (e.pointerType === "mouse" && e.button !== 0)) return;
-            scrubbing = true;
+            if (isRecording || !els.lanes || (e.pointerType === "mouse" && e.button !== 0)) return;
+            grab = { x: e.clientX, left: els.lanes.scrollLeft };
             try { ruler.setPointerCapture(e.pointerId); } catch (_) {}
-            seek(e.clientX);
         });
         ruler.addEventListener("pointermove", (e) => {
-            if (!scrubbing) return;
-            seek(e.clientX);
-            // dragging to an edge scrolls the timeline
-            const rect = ruler.getBoundingClientRect();
-            if (els.lanes) {
-                if (e.clientX > rect.right - 28) els.lanes.scrollLeft += 10;
-                else if (e.clientX < rect.left + 28) els.lanes.scrollLeft -= 10;
-            }
+            if (!grab) return;
+            lastUserScroll = Date.now(); els.lanes.scrollLeft = grab.left - (e.clientX - grab.x);
         });
-        const end = () => {
-            if (!scrubbing) return;
-            scrubbing = false;
-            if (isPlaying) scheduleFrom(playhead);          // keep playing from where it was dropped
-            updatePlayheadUi();
-        };
+        const end = () => { grab = null; };
         ruler.addEventListener("pointerup", end);
         ruler.addEventListener("pointercancel", end);
 

@@ -35,7 +35,7 @@
     // picked clip: offer it in the floating bar
     function button() {
         const bar = document.getElementById("studio-editbar"); if (!bar || bar.querySelector(".eb-line")) return;
-        const b = mk("button", "eb-btn eb-line", "⇄ Line up"); b.type = "button";
+        const b = mk("button", "eb-btn eb-line", "Line up"); b.type = "button";
         b.onclick = () => { const c = document.querySelector(".studio-clip .fx-sel-box"); if (c) { const el = c.closest(".studio-clip"); lineUp(el.dataset.laneId, el.dataset.clipId); } };
         bar.prepend(b);
     }
@@ -51,4 +51,20 @@
         } else if (!anySolo && chip) chip.remove();
     }
     window.addEventListener("load", () => { new MutationObserver(() => { button(); silent(); }).observe(document.body, { childList: true, subtree: true }); });
+})();
+// v2.88.0: leave Autopilot's question screens for the Studio at any time
+(function () {
+    "use strict";
+    const add = () => {
+        const deck = document.getElementById("ap-deck"); if (!deck || deck.querySelector(".vl-back-studio")) return;
+        const b = document.createElement("button"); b.type = "button"; b.className = "vl-back-studio"; b.textContent = "Back to Studio";
+        b.addEventListener("click", () => {
+            if (window.VLAutopilot) window.VLAutopilot.cancel();
+            const answer = deck.querySelector(".apd-card.is-in button.primary-button, .apd-card.is-in button[class*='primary']");      // lets the waiting question finish
+            if (answer) answer.click();
+            setTimeout(() => { if (window.VLDAW) window.VLDAW.setMode("studio"); }, 400);
+        });
+        deck.append(b);
+    };
+    window.addEventListener("load", () => new MutationObserver(add).observe(document.body, { childList: true, subtree: true }));
 })();

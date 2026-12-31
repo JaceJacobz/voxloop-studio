@@ -2284,3 +2284,27 @@ Before and after clips of his cover (level-matched, left channel only) are in `a
 ## v2.87.0
 
 - Solo silences the beat (not while recording); silent tracks are marked; ruler moves with the lanes; "Line up" for takes; Master only leaves a Save button.
+
+## v2.88.0
+
+- A new song is reloaded on a second run; "Back to Studio" on Autopilot screens.
+
+## v2.89.0
+
+- One project per song across restarts; version history; octave on the finish page; drawn icons, no emoji.
+
+## v2.90.0
+
+- The playhead can no longer be dragged; swiping the ruler moves the lanes.
+
+## v2.91.0
+
+- The finished master is kept with its project. Overlapping voices can no longer be re-tuned on the finish page.
+
+## v2.92.0
+
+- Phones: the side menu button is gone (bottom tabs only); Settings is a gear on Home.
+
+## v2.93.0
+
+- Lyrics notepad in Studio, saved per project; warning when a master has tuning off.

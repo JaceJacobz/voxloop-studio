@@ -5,7 +5,7 @@
     const api = () => window.VLDAW.api, toast = (t) => window.VLUI && window.VLUI.toast(t);
     function page(html) {
         const p = document.createElement("section"); p.className = "vl-page";
-        p.innerHTML = '<button type="button" class="vl-x">‹ Back</button>' + html;
+        p.innerHTML = '<button type="button" class="vl-x">Back</button>' + html;
         $(".vl-x", p).onclick = () => p.remove(); document.body.append(p); return p;
     }
     // v2.87.0: after mastering, leave a player and a button on screen, so the file is never lost to a blocked automatic download
@@ -38,6 +38,25 @@
         const p = page('<label>Name<input class="vl-name" maxlength="80"></label><p class="vl-info"></p><button type="button" class="vl-go">' + (song ? "Open in Studio" : "Open in Beat Lab") + "</button>" +
             (song ? '<button type="button" data-d="mix">Download mix</button><button type="button" data-d="master">Download mastered</button>' : "") + '<button type="button" class="vl-del">Delete project</button>');
         const name = $(".vl-name", p); name.value = m.name;
+        if (song && window.VLMasters) window.VLMasters.get(id).then((m) => {
+            if (!m) return;
+            const url = URL.createObjectURL(m.blob), box = document.createElement("div"); box.id = "vl-result";
+            box.innerHTML = "<p></p><audio controls></audio><a class='vl-save'>Save the master</a>";
+            box.querySelector("p").textContent = "Finished master from " + new Date(m.at).toLocaleString() + ". Changes made after that are not in it.";
+            box.querySelector("audio").src = url; const a = box.querySelector("a"); a.href = url; a.download = (name.value || "song") + " (master).wav";
+            $(".vl-go", p).before(box);
+        }).catch((e) => console.warn(e));
+        if (song && window.VLHistory) window.VLHistory.list(id).then((all) => {
+            if (!all.length) return;
+            const box = document.createElement("div"); box.innerHTML = "<h3>History</h3><p>Go back to how the song was. What you have now is kept as a version too.</p>";
+            all.forEach((v, i) => {
+                const b = document.createElement("button"); b.type = "button"; b.className = "vl-ver";
+                b.textContent = new Date(v.at).toLocaleString() + " · " + v.tracks + (v.tracks === 1 ? " track" : " tracks") + (i ? "" : " (latest)");
+                b.onclick = async () => { p.remove(); if (!(await window.VLDrafts.newSong())) return; await window.VLDrafts.open(id); if (await window.VLHistory.restore(id, v.at)) toast("Went back to that version."); };
+                box.append(b);
+            });
+            p.append(box);
+        }).catch((e) => console.warn(e));
         name.onchange = async () => { await window.VLDrafts.rename(id, name.value); toast("Name saved"); };
         $(".vl-info", p).textContent = [song ? "Song" : "Beat", s.bpm ? s.bpm + " BPM" : "", s.key || "", "edited " + new Date(m.updatedAt).toLocaleString()].filter(Boolean).join(" · ");
         const load = async () => { if (song && !(await window.VLDrafts.newSong())) return false; await window.VLDrafts.open(id); return true; };
@@ -50,7 +69,7 @@
             } catch (e) { console.warn(e); toast("Could not make the download: " + e.message); } finally { b.disabled = false; }
         });
         $(".vl-del", p).onclick = (e) => {
-            if (e.target.dataset.sure) { window.VLDrafts.drop(id).then(() => { p.remove(); toast("Project deleted"); }); }
+            if (e.target.dataset.sure) { window.VLDrafts.drop(id).then(() => { if (window.VLMasters) window.VLMasters.drop(id); p.remove(); toast("Project deleted"); }); }
             else { e.target.dataset.sure = "1"; e.target.textContent = "Tap again to delete for good"; }
         };
     }

@@ -69,7 +69,7 @@
     window.addEventListener("load", () => {
         const stop = document.getElementById("tr-stop") || document.getElementById("tr-record"); if (!stop) return;
         ["redo", "undo"].forEach((act) => {
-            const b = mk("button", "tr-btn tr-undo", act === "undo" ? "↶" : "↷"); b.type = "button"; b.title = b.ariaLabel = act === "undo" ? "Undo" : "Redo";
+            const b = mk("button", "tr-btn tr-undo", ""); b.type = "button"; b.title = b.ariaLabel = act === "undo" ? "Undo" : "Redo";
             b.onclick = () => { const t = document.querySelector('.eb-btn[data-act="' + act + '"]'); if (t && !t.disabled) t.click(); };
             stop.parentNode.insertBefore(b, stop.parentNode.firstChild);
         });

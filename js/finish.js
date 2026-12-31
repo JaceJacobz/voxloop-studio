@@ -58,7 +58,7 @@
         root.id = "finish-page"; root.className = "fin"; root.hidden = true;
         root.setAttribute("role", "dialog"); root.setAttribute("aria-modal", "true"); root.setAttribute("aria-label", "Finish your song");
         root.innerHTML =
-            '<header class="fin-top"><button type="button" class="fin-back" id="fin-back"><span aria-hidden="true">‹</span> My steps</button><span class="fin-brand">Finish</span></header>' +
+            '<header class="fin-top"><button type="button" class="fin-back" id="fin-back">Back to my steps</button><span class="fin-brand">Finish</span></header>' +
             '<div class="fin-scroll" id="fin-scroll"><main class="fin-main">' +
             '<section class="fin-hero"><h1 id="fin-title" tabindex="-1">Your song is ready</h1><p class="fin-sub" id="fin-sub"></p></section>' +
 
@@ -276,6 +276,14 @@
         const box = document.createElement("div"); box.className = "fin-help";
         const chips = [["muffled", "My voice is muffled"], ["loud", "Voice too loud"], ["quiet", "Voice too quiet"], ["robot", "Sounds robotic"], ["pitch", "Sounds off key"], ["echo", "Too much echo"], ["time", "Timing feels off"]];
         box.innerHTML = '<button type="button" class="fin-edit">Edit in Studio</button><button type="button" class="fin-before" aria-pressed="false">Hear it before Voxloop</button><h3>What sounds wrong?</h3><div>' + chips.map((c) => '<button type="button" data-fix="' + c[0] + '">' + c[1] + "</button>").join("") + "</div>";
+        const tuneOct = $("tune-octave");
+        if (tuneOct) {                                                  // the octave the voice was tuned in, and a way to change it
+            const l = document.createElement("label"); l.className = "fin-oct"; l.textContent = "Octave";
+            const c = tuneOct.cloneNode(true); c.removeAttribute("id"); c.value = tuneOct.value;
+            const note = document.createElement("small"); note.textContent = ($("tune-octave-note") || {}).textContent || "";
+            c.addEventListener("change", () => { if (F.busy) return; note.textContent = "Changed by you. Switch between the two versions above to compare."; tuneOct.value = c.value; tuneOct.dispatchEvent(new Event("change", { bubbles: true })); F.retune = true; F.force = true; apply(); });
+            l.append(c, note); box.prepend(l);
+        }
         player.append(box);
         box.addEventListener("click", async (e) => {
             const t = e.target.closest("button"); if (!t || F.busy) return;
@@ -394,10 +402,11 @@
     async function apply() {
         if (F.busy || !dirty()) return;
         const t = Core.normalize(F.sel);
+        if (window.VLPreTuned && F.W.settings) t.tune = (F.W.settings || F.base.settings).tune;      // each voice was tuned on its own: never twice
         let plan = Core.planRender(F.versions, t, F.stageSec);
         if (F.force) {          // a complaint that only changes the mix: redo the mix from the version on screen
-            F.force = false;
-            plan = { instant: false, stages: ["mix"], seconds: plan.seconds || 40, donors: { prep: { prepared: F.W.prepared }, tune: { tuned: F.W.tuned, tuneMeta: F.W.tuneMeta } } };
+            F.force = false; const stages = F.retune ? ["tune", "mix"] : ["mix"]; F.retune = false;
+            plan = { instant: false, stages, seconds: plan.seconds || 40, donors: { prep: { prepared: F.W.prepared }, tune: { tuned: F.W.tuned, tuneMeta: F.W.tuneMeta } } };
         }
         if (plan.instant) { activate(plan.donors.mix); F.note = "Switched to the version you already made."; F.noteKind = "ok"; paint(); return; }
         F.busy = true; stopSrc(); P.playing = false; F.note = ""; F.noteKind = "";
@@ -476,6 +485,7 @@
 
     // ------------------------------------------------------------------ open / close
     function open(opts) {
+        document.body.classList.toggle("vl-pretuned", !!window.VLPreTuned);
         F.raw = null; F.force = false; F.clear = false; F.dry = false; setTimeout(() => { const r = document.querySelector(".fin-player"); if (r) addHelpers(r.parentNode); }, 0);
         const a = A(), b = a.base, s = S();
         if (!b || !b.mix || !s) return false;

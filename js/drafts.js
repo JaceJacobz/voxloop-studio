@@ -17,7 +17,9 @@
     const DB_NAME = "vl-drafts", VERSION = 1;
     const UI = () => root.VLUI;
     const api = () => (root.VLDAW && root.VLDAW.api) || {};
-    const active = { beatlab: null, studio: null };           // the draft each workspace was opened from (saving offers to update it)
+    // the project each workspace is on. Remembered across restarts, so leaving a song updates it instead of making a copy
+    const stored = (() => { try { return JSON.parse(localStorage.getItem("vl-active") || "{}"); } catch (e) { return {}; } })();
+    const active = new Proxy({ beatlab: stored.beatlab || null, studio: stored.studio || null }, { set(o, k, v) { o[k] = v; try { localStorage.setItem("vl-active", JSON.stringify(o)); } catch (e) { /* private mode */ } return true; } });
     const savedSig = { beatlab: "", studio: "" };
 
     // ---------------------------------------------------------------- storage
@@ -138,6 +140,7 @@
         const summary = { beatName: snap.beat ? snap.beat.name : "", bpm: snap.beat ? Math.round(snap.beat.bpm) : 0, key: snap.beat ? snap.beat.keyLabel : "", lanes: snap.lanes.filter((l) => l.clips.length).length, takes, seconds: Math.round(dur), melody: !!snap.melody };
         const meta = { id: existing ? existing.id : newId(), kind: "song", name: existing ? existing.name : defaultName("song", summary), createdAt: existing ? existing.createdAt : now, updatedAt: now, summary, thumb: thumb(snap), bytes };
         await putBoth(meta, data);
+        if (root.VLHistory) root.VLHistory.save(meta.id).catch((e) => console.warn("history", e));
         return meta;
     }
 

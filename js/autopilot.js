@@ -326,7 +326,14 @@
     async function stepLoad() {
         A.current = "load"; say("Loading your audio…");
         const btn = $("start-alignment-button");
+        // v2.88.0: a different song must be loaded again, even if the upload step is no longer on screen (else the last song stays)
+        const sig = ["vocal-input", "beat-input"].map((id) => { const f = $(id) && $(id).files && $(id).files[0]; return f ? f.name + "|" + f.size + "|" + f.lastModified : ""; }).join("/");
         if (shown("upload-section")) { btn.click(); await waitFor(() => shown("alignment-section"), 60000, "the audio to load"); }
+        else if (sig !== window.VLLoadedSig && sig[0] !== "/") {
+            const S = window.VLState, old = S.vocalBuffer; S.tunedVocal = null; S.preparedVocal = null; btn.click();
+            await waitFor(() => S.vocalBuffer !== old, 60000, "the new audio to load");
+        }
+        window.VLLoadedSig = sig;
         await sleep(200);
     }
     async function stepAlign() {

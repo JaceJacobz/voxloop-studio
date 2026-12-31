@@ -7,7 +7,7 @@
         const list = document.getElementById("mode-drafts");
         if (!list || !window.VLDAW || !window.VLDrafts) return;
         const hero = el(`<div class="home-new">
-            <button type="button" class="home-main" data-a="song">＋ Start new song</button>
+            <button type="button" class="home-main" data-a="song">Start new song</button>
             <button type="button" data-a="beat">Make a beat</button>
             <button type="button" data-a="finish">Finish a vocal</button></div>`);
         hero.addEventListener("click", async (e) => {
@@ -16,15 +16,16 @@
             else if (a === "beat") go("beatlab");
             else if (a === "finish") go("pipeline");
         });
-        const home = el(`<section id="vl-home" aria-label="Home"><header><img src="logo-mark.png" alt=""><strong>Voxloop</strong></header>
+        const home = el(`<section id="vl-home" aria-label="Home"><header><img src="logo-mark.png" alt=""><strong>Voxloop</strong><button type="button" class="home-gear" aria-label="Settings" title="Settings"></button></header>
             <h1>Make your next song</h1><p>Record, tune and finish your vocals in one place.</p><div class="home-slot"></div>
             <div class="home-row"><h2>Recent projects</h2><button type="button" class="home-all">See all</button></div><div class="home-recent"></div></section>`);
-        hero.querySelector(".home-main").innerHTML = "＋ Start new song<small>Load a beat and record</small>";
+        hero.querySelector(".home-main").innerHTML = "Start new song<small>Load a beat and record</small>";
         hero.querySelector('[data-a="beat"]').innerHTML = "Make a beat<small>Beat Lab</small>";
         hero.querySelector('[data-a="finish"]').innerHTML = "Finish a vocal<small>Tune, mix, master</small>";
         home.querySelector(".home-slot").append(hero);
         home.querySelector(".home-all").addEventListener("click", () => go("drafts"));
         document.body.append(home);
+        home.querySelector(".home-gear").addEventListener("click", () => go("settings"));
         const brand = document.querySelector(".top-bar [class*=brand]"); if (brand) { brand.style.cursor = "pointer"; brand.title = "Home"; brand.addEventListener("click", () => { showHome(true); paint(); }); }
         const recent = async () => {
             const box = home.querySelector(".home-recent"); let all = [];
@@ -44,7 +45,7 @@
         const bar = el(`<nav class="home-tabs" aria-label="Main">${[["home", "Home"], ["drafts", "Projects"], ["studio", "Studio"], ["beatlab", "Beat Lab"], ["pipeline", "Pipeline"], ["settings", "Settings"]]
             .map(([m, n]) => `<button type="button" data-m="${m}">${n}</button>`).join("")}</nav>`);
         bar.addEventListener("click", (e) => { const m = e.target.dataset.m; if (!m) return; if (m === "home") { showHome(true); paint(); } else go(m); });
-        const back = el('<button type="button" class="home-back" aria-label="Back to projects">‹ Projects</button>');
+        const back = el('<button type="button" class="home-back" aria-label="Back to projects">Back to projects</button>');
         back.addEventListener("click", async () => { await window.VLDrafts.keep(); go("drafts"); });
         bar.prepend(el('<div class="side-brand"><img src="logo-mark.png" alt=""><span>Voxloop</span></div>'));
         document.body.append(bar, back);

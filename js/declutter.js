@@ -24,9 +24,9 @@
         const mini = mk("div", "studio-mini");
         const add = (text, cls, fn) => { const b = mk("button", cls, text); b.type = "button"; b.onclick = fn; mini.append(b); return b; };
         add("Load beat", "mini-beat", () => { const b = $('.studio-beat-slot button, .studio-beat-slot label'); if (b) b.click(); });
-        add("＋ Track", "", () => { const b = $("#studio-add-lane"); if (b) b.click(); });
+        add("Add track", "", () => { const b = $("#studio-add-lane"); if (b) b.click(); });
         add("Finish song", "mini-send", () => { const b = sendButton(); if (b) b.click(); });
-        add("⋯ More", "", () => {
+        add("More", "", () => {
             const items = [...document.querySelectorAll(".studio-beat-slot button, .studio-toolbar-actions button, .studio-actions-row > button, .studio-toolbar select, #tr-phone, #tr-settings")].filter((e) => e !== sendButton() && e.id !== "studio-add-lane");
             const tools = [...document.querySelectorAll('.eb-btn[data-act="paste"], .eb-btn[data-act="snap"], .eb-btn[data-act="zin"], .eb-btn[data-act="zout"], .eb-btn[data-act="fit"]')];
             sheet("More", items.concat(tools));
@@ -40,7 +40,7 @@
         const fx = $('.eb-btn[data-act="fx"]', bar), on = !!fx && !fx.disabled;
         if (bar.classList.contains("has-sel") !== on) bar.classList.toggle("has-sel", on);
         if (!$(".eb-more", bar)) {
-            const b = mk("button", "eb-btn eb-more", "⋯ More"); b.type = "button";
+            const b = mk("button", "eb-btn eb-more", "More"); b.type = "button";
             b.onclick = () => sheet("This clip", [...bar.querySelectorAll('.eb-btn[data-act="paste"], .eb-btn[data-act="check"], .eb-btn[data-act="earlier"], .eb-btn[data-act="later"], .eb-btn[data-act="step"]')]);
             bar.append(b);
         }
